@@ -1361,6 +1361,21 @@
 						</div>
 					</div>
 
+
+
+					<div class="hidden lg:block mb-3">
+	                    <div class="text-start text-xs font-medium text-gray-600 mb-1.5">
+		                    {{ __("Currency of payment") }}
+	                   </div>
+	                   <select
+	                    	v-model="selectedCurrency"
+	                      	class="w-full h-9 rounded-lg border border-gray-200 bg-white px-2 text-sm"
+	                    >
+		                    <option v-for="c in currencies" :key="c.name" :value="c.name">
+			                    {{ c.name }} ({{ c.symbol }})
+		                    </option>
+	                    </select>
+                    </div>
 					<!-- Quick Amounts Area (Desktop) - Consistent layout for all payment methods -->
 					<div
 						v-if="lastSelectedMethod && remainingAmount > 0"
@@ -1668,7 +1683,9 @@
 							<!-- Complete Payment Button -->
 							<button
 								v-if="
-									(remainingAmount === 0 || (applyWriteOff && canWriteOff)) &&
+					(remainingAmount === 0 ||
+						(applyWriteOff && canWriteOff) ||
+						(allowPartialPayment && totalPaid > 0)) &&
 									totalPaid > 0
 								"
 								@click="completePayment"
@@ -2736,7 +2753,28 @@ async function loadPaymentMethods() {
 }
 
 // Currency symbol for display
-const currencySymbol = computed(() => getCurrencySymbol(props.currency));
+
+const currencies = ref([]);
+const selectedCurrency = ref(props.currency);
+const currencySymbol = computed(() => getCurrencySymbol(selectedCurrency.value));
+
+
+
+const currenciesResource = createResource({
+	url: "frappe.client.get_list",
+	makeParams() {
+		return {
+			doctype: "Currency",
+			fields: ["name", "symbol"],
+			filters: { enabled: 1 },
+			
+		};
+	},
+	auto: true, 
+	onSuccess(data) {
+		currencies.value = data?.message || data || [];
+	},
+});
 
 const totalPaid = computed(() => {
 	const sum = paymentEntries.value.reduce((sum, entry) => sum + (entry.amount || 0), 0);
@@ -3600,10 +3638,29 @@ function completePayment() {
 	emit("payment-completed", paymentData);
 
 	show.value = false;
+
 }
+const exchangeRate = ref(1);
+async function loadExchangeRate() {
+	if (selectedCurrency.value === props.currency) {
+		exchangeRate.value = 1;
+		return;
+	}
+	const rate = await call("erpnext.setup.utils.get_exchange_rate", {
+		from_currency: props.currency,
+		to_currency: selectedCurrency.value,
+	});
+	exchangeRate.value = Number(rate) || 1;
+	console.log("exchangeRate =", exchangeRate.value);
+}
+watch(selectedCurrency, loadExchangeRate);
+
+
+
 
 function formatCurrency(amount) {
-	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+	const converted = Number.parseFloat(amount || 0) * exchangeRate.value;//now
+	return formatCurrencyUtil(converted, selectedCurrency.value);
 }
 
 // Get total amount for a specific payment method

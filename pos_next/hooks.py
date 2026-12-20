@@ -94,6 +94,12 @@ jinja = {
 # Fixtures
 # --------
 fixtures = [
+	{
+        "dt": "Custom Field",
+        "filters": [
+            ["name", "=", "is_billing_contact"]
+        ]
+    },
 	{"dt": "Role", "filters": [["role_name", "in", ["POSNext Cashier", "Nexus POS Manager"]]]},
 	{
 		"dt": "Custom DocPerm",

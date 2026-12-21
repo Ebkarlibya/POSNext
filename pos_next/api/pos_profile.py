@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 
 from pos_next.api.utilities import _parse_list_parameter, check_user_company
-
+from frappe.utils import cint
 
 @frappe.whitelist()
 def get_pos_profiles():
@@ -124,6 +124,7 @@ def get_payment_methods(pos_profile):
 				POSPaymentMethod.allow_in_returns,
 				Coalesce(ModeOfPayment.type, "Cash").as_("type"),
 				Coalesce(Account.account_type, "").as_("account_type"),
+                Coalesce(Account.account_currency, "").as_("account_currency"),
 			)
 			.where(POSPaymentMethod.parent == pos_profile)
 			.orderby(POSPaymentMethod.idx)

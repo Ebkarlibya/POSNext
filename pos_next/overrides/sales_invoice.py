@@ -8,6 +8,7 @@ Handles wallet payments that require party information for Receivable accounts.
 """
 
 import frappe
+from frappe import _
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.utils import get_account_currency
 from frappe.utils import cint, flt
@@ -95,6 +96,96 @@ class CustomSalesInvoice(SalesInvoice):
 	for wallet payment methods marked with is_wallet_payment.
 	"""
 
+	def validate_account_currency(self, account, account_currency=None):
+		"""Allow foreign currency only on accounts used by this POS invoice's tenders.
+
+		ERPNext normally limits a Sales Invoice's GL accounts to company or invoice
+		currency. POS tenders can be held in a foreign-currency cash/bank account;
+		make_gl_entries() supplies the account-currency amount for those rows.
+		"""
+		valid_currencies = {self.company_currency}
+		if self.get("currency"):
+			valid_currencies.add(self.currency)
+
+		if account_currency in valid_currencies:
+			return super().validate_account_currency(account, account_currency)
+
+		if cint(self.get("is_pos")):
+			payment_accounts = {
+				payment.get("account")
+				for payment in (self.get("payments") or [])
+				if payment.get("account")
+			}
+			if account in payment_accounts:
+				account_details = frappe.db.get_value(
+					"Account", account, ["account_currency", "company", "disabled", "is_group"], as_dict=True
+				)
+				if (
+					account_details
+					and account_details.account_currency == account_currency
+					and account_details.company == self.company
+					and not cint(account_details.disabled)
+					and not cint(account_details.is_group)
+				):
+					return
+
+		return super().validate_account_currency(account, account_currency)
+
+	def set_paid_amount(self):
+		"""Calculate POS paid totals using each foreign tender account's currency."""
+		if not cint(self.get("is_pos")):
+			return super().set_paid_amount()
+
+		from erpnext.setup.utils import get_exchange_rate
+
+		paid_amount = 0
+		base_paid_amount = 0
+		conversion_rate = flt(self.conversion_rate) or 1
+		posting_date = self.get("posting_date") or frappe.utils.nowdate()
+
+		for payment in self.get("payments") or []:
+			amount = flt(payment.amount)
+			account_currency = get_account_currency(payment.account) if payment.account else self.company_currency
+
+			if account_currency not in (self.company_currency, self.currency):
+				rate = get_exchange_rate(account_currency, self.company_currency, posting_date)
+				if not rate:
+					frappe.throw(
+						_("Exchange rate not found for {0} to {1} on {2}").format(
+							account_currency, self.company_currency, posting_date
+						)
+					)
+				base_amount = flt(amount * rate, self.precision("base_paid_amount"))
+				payment.base_amount = base_amount
+				paid_amount += base_amount / conversion_rate
+				base_paid_amount += base_amount
+			else:
+				payment.base_amount = flt(amount * conversion_rate, self.precision("base_paid_amount"))
+				paid_amount += amount
+				base_paid_amount += payment.base_amount
+
+		self.paid_amount = flt(paid_amount, self.precision("paid_amount"))
+		self.base_paid_amount = flt(base_paid_amount, self.precision("base_paid_amount"))
+
+	def before_save(self):
+		"""Recalculate tender totals after ERPNext resolves payment accounts."""
+		super().before_save()
+		if cint(self.get("is_pos")):
+			self.set_paid_amount()
+
+	def before_submit(self):
+		"""Persist currency-correct paid totals before ERPNext writes the invoice."""
+		super().before_submit()
+		if not cint(self.get("is_pos")):
+			return
+
+		self.set_paid_amount()
+		self.change_amount = max(0, flt(self.paid_amount) - flt(self.grand_total))
+		self.outstanding_amount = max(
+			0,
+			flt(self.grand_total) - flt(self.paid_amount) - flt(self.write_off_amount),
+		)
+
 	def make_pos_gl_entries(self, gl_entries):
 		"""
 		Override to add party information for wallet payment accounts.
@@ -108,7 +199,32 @@ class CustomSalesInvoice(SalesInvoice):
 
 			for payment_mode in self.payments:
 				if skip_change_gl_entries and payment_mode.account == self.account_for_change_amount:
-					payment_mode.base_amount -= flt(self.change_amount)
+					change_base_amount = flt(self.change_amount * (self.conversion_rate or 1))
+					payment_account_currency = get_account_currency(payment_mode.account)
+					if payment_account_currency != self.company_currency:
+						from erpnext.setup.utils import get_exchange_rate
+
+						payment_rate = get_exchange_rate(
+							payment_account_currency,
+							self.company_currency,
+							self.posting_date,
+						)
+						if not payment_rate:
+							frappe.throw(
+								_("Exchange rate not found for {0} to {1} on {2}").format(
+									payment_account_currency, self.company_currency, self.posting_date
+								)
+							)
+						payment_mode.amount -= flt(
+							change_base_amount / payment_rate,
+							self.precision("amount", payment_mode),
+						)
+					else:
+						payment_mode.amount -= flt(
+							self.change_amount,
+							self.precision("amount", payment_mode),
+						)
+					payment_mode.base_amount -= change_base_amount
 
 				if payment_mode.amount:
 					# POS, make payment entries
@@ -142,7 +258,6 @@ class CustomSalesInvoice(SalesInvoice):
 					party_type, party = self.get_party_and_party_type_for_pos_gl_entry(
 						payment_mode.mode_of_payment, payment_mode.account
 					)
-
 					gl_entries.append(
 						self.get_gl_dict(
 							{
@@ -190,6 +305,35 @@ class CustomSalesInvoice(SalesInvoice):
 		):
 			if len(self.payments) == 0 and cint(self.is_pos) and flt(self.grand_total) > 0:
 				return
+
+		# ERPNext assigns the Mode of Payment account in before_save, after its
+		# initial paid-total calculation. Recalculate here with the resolved account
+		# immediately before POS validation and GL entry creation.
+		if cint(self.is_pos):
+			self.set_paid_amount()
+			if self.paid_amount > self.grand_total:
+				self.change_amount = flt(
+					self.paid_amount - self.grand_total,
+					self.precision("change_amount"),
+				)
+				if self.meta.has_field("base_change_amount"):
+					self.base_change_amount = flt(
+						self.change_amount * (self.conversion_rate or 1),
+						self.precision("base_change_amount"),
+					)
+			self.outstanding_amount = max(
+				0,
+				flt(self.grand_total)
+				- flt(self.paid_amount)
+				- flt(self.write_off_amount),
+			)
+			if self.meta.has_field("base_outstanding_amount"):
+				self.base_outstanding_amount = max(
+					0,
+					flt(self.base_grand_total)
+					- flt(self.base_paid_amount)
+					- flt(self.base_write_off_amount),
+				)
 
 		super().validate_pos_paid_amount()
 

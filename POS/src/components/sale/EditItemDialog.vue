@@ -478,6 +478,7 @@ import { usePOSSettingsStore } from "@/stores/posSettings";
 import { useSerialNumberStore } from "@/stores/serialNumber";
 import { getItemStock } from "@/utils/stockValidator";
 import {
+	DEFAULT_CURRENCY,
 	formatCurrency as formatCurrencyUtil,
 	getCurrencySymbol,
 	roundCurrency,
@@ -499,7 +500,7 @@ const props = defineProps({
 	},
 	currency: {
 		type: String,
-		default: "EGP",
+		default: DEFAULT_CURRENCY,
 	},
 });
 

@@ -2951,6 +2951,7 @@ async function handlePrintInvoice(invoiceData) {
 		) {
 			invoiceData = offlineSnapshot;
 		}
+		invoiceData.currency = invoiceData.currency || shiftStore.profileCurrency;
 
 		// Silent print path — send directly to thermal printer via QZ Tray
 		if (posSettingsStore.silentPrint) {

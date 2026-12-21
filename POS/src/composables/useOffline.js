@@ -16,10 +16,20 @@ export function useOffline() {
 
 	// Update offline status from centralized state
 	const updateOfflineStatus = () => {
-		isOffline.value = offlineState.isOffline;
-		connectionQuality.value = offlineState.getConnectionQuality();
-	};
+		const state = offlineState.getState();
 
+		console.log("[Offline Debug]", {
+			isOffline: state.isOffline,
+			manualOffline: state.manualOffline,
+			serverOnline: state.serverOnline,
+			browserOnline: state.browserOnline,
+			navigatorOnline: navigator.onLine,
+			quality: state.quality,
+		});
+
+		isOffline.value = state.isOffline;
+		connectionQuality.value = state.quality;
+	};
 	// Update pending invoices count using worker
 	const updatePendingCount = async () => {
 		try {

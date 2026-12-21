@@ -400,17 +400,40 @@ def _set_payment_accounts(payments, company):
 
 	for payment in payments:
 		mode_of_payment = payment.get("mode_of_payment")
-		if not mode_of_payment or payment.get("account"):
+		if not mode_of_payment:
 			continue
 		try:
 			account_info = get_payment_account(mode_of_payment, company)
-			if account_info:
-				account = account_info.get("account")
+			account = payment.get("account") or account_info.get("account")
+			if not account:
+				continue
+			account_currency = frappe.db.get_value("Account", account, "account_currency")
+			company_currency = frappe.get_cached_value("Company", company, "default_currency")
+			if account_currency and company_currency and account_currency != company_currency:
+				from erpnext.accounts.utils import get_account_currency
+				from erpnext.setup.utils import get_exchange_rate
+				payment_currency = get_account_currency(account)
+				posting_date = payment.get("posting_date") or frappe.utils.nowdate()
+				rate = get_exchange_rate(payment_currency, company_currency, posting_date)
+				if not rate:
+					frappe.throw(_("Exchange rate not found for {0} to {1} on {2}").format(payment_currency, company_currency, posting_date))
+				base_amount = flt(payment.get("amount")) * flt(rate)
 				if hasattr(payment, "set") and callable(payment.set):
+					payment.set("base_amount", base_amount)
 					payment.set("account", account)
 				else:
+					payment["base_amount"] = base_amount
+					payment["account"] = account
+			else:
+				if hasattr(payment, "set") and callable(payment.set):
+					payment.set("base_amount", flt(payment.get("amount")))
+					payment.set("account", account)
+				else:
+					payment["base_amount"] = flt(payment.get("amount"))
 					payment["account"] = account
 		except Exception as e:
+			if "Exchange rate not found" in str(e):
+				raise
 			frappe.log_error(
 				f"Failed to get payment account for {mode_of_payment}: {e}",
 				"Payment Account Lookup",
@@ -1422,7 +1445,7 @@ def submit_invoice(invoice=None, data=None):
 						invoice_doc.write_off_account = write_off_account
 						invoice_doc.write_off_cost_center = write_off_cost_center
 						invoice_doc.write_off_amount = write_off_amount
-						invoice_doc.base_write_off_amount = write_off_amount  # Assuming same currency
+						invoice_doc.base_write_off_amount = write_off_amount * flt(invoice_doc.conversion_rate or 1)
 				except Exception as e:
 					frappe.log_error(
 						f"Failed to apply write-off from POS Profile {pos_profile}: {e}",

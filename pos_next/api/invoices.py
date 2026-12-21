@@ -406,10 +406,46 @@ def _ensure_invoice_customer(invoice_doc, pos_profile=None):
 			invoice_doc.customer_name = frappe.db.get_value("Customer", customer, "customer_name")
 		return
 
-	frappe.throw(
-		_("Customer is required. Please select a customer or configure a default customer in POS Profile."),
-		title=_("Customer Required"),
-	)
+	for payment in payments:
+		mode_of_payment = payment.get("mode_of_payment")
+		if not mode_of_payment:
+			continue
+		try:
+			account_info = get_payment_account(mode_of_payment, company)
+			account = payment.get("account") or account_info.get("account")
+			if not account:
+				continue
+			account_currency = frappe.db.get_value("Account", account, "account_currency")
+			company_currency = frappe.get_cached_value("Company", company, "default_currency")
+			if account_currency and company_currency and account_currency != company_currency:
+				from erpnext.accounts.utils import get_account_currency
+				from erpnext.setup.utils import get_exchange_rate
+				payment_currency = get_account_currency(account)
+				posting_date = payment.get("posting_date") or frappe.utils.nowdate()
+				rate = get_exchange_rate(payment_currency, company_currency, posting_date)
+				if not rate:
+					frappe.throw(_("Exchange rate not found for {0} to {1} on {2}").format(payment_currency, company_currency, posting_date))
+				base_amount = flt(payment.get("amount")) * flt(rate)
+				if hasattr(payment, "set") and callable(payment.set):
+					payment.set("base_amount", base_amount)
+					payment.set("account", account)
+				else:
+					payment["base_amount"] = base_amount
+					payment["account"] = account
+			else:
+				if hasattr(payment, "set") and callable(payment.set):
+					payment.set("base_amount", flt(payment.get("amount")))
+					payment.set("account", account)
+				else:
+					payment["base_amount"] = flt(payment.get("amount"))
+					payment["account"] = account
+		except Exception as e:
+			if "Exchange rate not found" in str(e):
+				raise
+			frappe.log_error(
+				f"Failed to get payment account for {mode_of_payment}: {e}",
+				"Payment Account Lookup",
+			)
 
 
 # ==========================================
@@ -1608,20 +1644,41 @@ def submit_invoice(invoice: str | dict | None = None, data: str | dict | None = 
 		# Auto-set batch numbers for returns
 		_auto_set_return_batches(invoice_doc)
 
-		# Write-off: the amount the cashier lets go, capped by the POS Profile. ERPNext derives the
-		# base amount itself when it calculates the totals.
-		write_off_amount = flt(data.get("write_off_amount") or invoice.get("write_off_amount"))
-		if write_off_amount > 0 and doctype == "Sales Invoice" and pos_profile:
-			profile = frappe.get_cached_doc("POS Profile", pos_profile)
-			write_off_limit = flt(profile.write_off_limit)
-			if write_off_limit > 0 and write_off_amount > write_off_limit:
-				frappe.throw(
-					_("Write-off amount {0} exceeds limit {1}").format(write_off_amount, write_off_limit)
-				)
-			if profile.write_off_account:
-				invoice_doc.write_off_account = profile.write_off_account
-				invoice_doc.write_off_cost_center = profile.write_off_cost_center
-				invoice_doc.write_off_amount = write_off_amount
+		# Handle write-off amount if provided
+		write_off_amount = flt(data.get("write_off_amount") or invoice.get("write_off_amount") or 0)
+		if write_off_amount > 0 and doctype == "Sales Invoice":
+			# Get write-off account and cost center from POS Profile
+			if pos_profile:
+				try:
+					pos_profile_doc = frappe.get_cached_doc("POS Profile", pos_profile)
+					write_off_account = pos_profile_doc.write_off_account
+					write_off_cost_center = pos_profile_doc.write_off_cost_center
+					write_off_limit = flt(pos_profile_doc.write_off_limit or 0)
+
+					# Validate write-off amount is within limit
+					if write_off_limit > 0 and write_off_amount > write_off_limit:
+						frappe.throw(
+							_("Write-off amount {0} exceeds limit {1}").format(
+								write_off_amount, write_off_limit
+							)
+						)
+
+					# Set write-off fields on invoice
+					if write_off_account:
+						invoice_doc.write_off_account = write_off_account
+						invoice_doc.write_off_cost_center = write_off_cost_center
+						invoice_doc.write_off_amount = write_off_amount
+						invoice_doc.base_write_off_amount = write_off_amount * flt(invoice_doc.conversion_rate or 1)
+				except Exception as e:
+					frappe.log_error(
+						f"Failed to apply write-off from POS Profile {pos_profile}: {e}",
+						"POS Write-Off Error",
+					)
+
+		# Validate stock availability before submission
+		# _validate_stock_on_invoice checks _should_block internally
+		# (global Stock Settings, POS Settings, and POS Profile flags)
+		_validate_stock_on_invoice(invoice_doc)
 
 		# Allow pure customer-credit POS sales to submit without a payment row.
 		customer_credit_dict = data.get("customer_credit_dict") or invoice.get("customer_credit_dict")

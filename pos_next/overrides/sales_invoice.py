@@ -8,6 +8,7 @@ Handles wallet payments that require party information for Receivable accounts.
 """
 
 import frappe
+from frappe import _
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.accounts.utils import get_account_currency
 from frappe import _
@@ -81,115 +82,95 @@ class CustomSalesInvoice(SalesInvoice):
 	for wallet payment methods marked with is_wallet_payment.
 	"""
 
-	@frappe.whitelist()
-	def set_missing_values(self, for_validate=False):
-		"""Skip the one validate pass that repeats update_invoice's explicit pass.
+	def validate_account_currency(self, account, account_currency=None):
+		"""Allow foreign currency only on accounts used by this POS invoice's tenders.
 
-		update_invoice fills item details (set_missing_values) and then saves, and
-		save() runs validate, which does the very same lookup again on the same
-		unchanged document: ~100 item-detail lookups per 100-line cart, done while
-		the naming-series lock is held. ``pos_missing_values_done`` is set by
-		update_invoice right after its explicit pass and consumed here, so only
-		that one repeat is skipped. Any other caller (including the submit-time
-		validate, which re-reads items from the client) still runs it in full.
+		ERPNext normally limits a Sales Invoice's GL accounts to company or invoice
+		currency. POS tenders can be held in a foreign-currency cash/bank account;
+		make_gl_entries() supplies the account-currency amount for those rows.
 		"""
-		if for_validate and self.flags.get("pos_missing_values_done"):
-			self.flags.pos_missing_values_done = False
-			return None
-		return super().set_missing_values(for_validate)
+		valid_currencies = {self.company_currency}
+		if self.get("currency"):
+			valid_currencies.add(self.currency)
 
-	def validate(self):
-		if cint(self.is_pos):
-			self._ensure_pos_customer()
-			self._stamp_customer_on_items()
-			self._payments_as_erpnext_stores_them()
-		super().validate()
+		if account_currency in valid_currencies:
+			return super().validate_account_currency(account, account_currency)
+
+		if cint(self.get("is_pos")):
+			payment_accounts = {
+				payment.get("account")
+				for payment in (self.get("payments") or [])
+				if payment.get("account")
+			}
+			if account in payment_accounts:
+				account_details = frappe.db.get_value(
+					"Account", account, ["account_currency", "company", "disabled", "is_group"], as_dict=True
+				)
+				if (
+					account_details
+					and account_details.account_currency == account_currency
+					and account_details.company == self.company
+					and not cint(account_details.disabled)
+					and not cint(account_details.is_group)
+				):
+					return
+
+		return super().validate_account_currency(account, account_currency)
+
+	def set_paid_amount(self):
+		"""Calculate POS paid totals using each foreign tender account's currency."""
+		if not cint(self.get("is_pos")):
+			return super().set_paid_amount()
+
+		from erpnext.setup.utils import get_exchange_rate
+
+		paid_amount = 0
+		base_paid_amount = 0
+		conversion_rate = flt(self.conversion_rate) or 1
+		posting_date = self.get("posting_date") or frappe.utils.nowdate()
+
+		for payment in self.get("payments") or []:
+			amount = flt(payment.amount)
+			account_currency = get_account_currency(payment.account) if payment.account else self.company_currency
+
+			if account_currency not in (self.company_currency, self.currency):
+				rate = get_exchange_rate(account_currency, self.company_currency, posting_date)
+				if not rate:
+					frappe.throw(
+						_("Exchange rate not found for {0} to {1} on {2}").format(
+							account_currency, self.company_currency, posting_date
+						)
+					)
+				base_amount = flt(amount * rate, self.precision("base_paid_amount"))
+				payment.base_amount = base_amount
+				paid_amount += base_amount / conversion_rate
+				base_paid_amount += base_amount
+			else:
+				payment.base_amount = flt(amount * conversion_rate, self.precision("base_paid_amount"))
+				paid_amount += amount
+				base_paid_amount += payment.base_amount
+
+		self.paid_amount = flt(paid_amount, self.precision("paid_amount"))
+		self.base_paid_amount = flt(base_paid_amount, self.precision("base_paid_amount"))
 
 	def before_save(self):
-		super().before_save()  # ERPNext sets each payment row's account here
-		# debit_to (set in validate) and the payment accounts are both final now: check what will be posted
-		if cint(self.is_pos):
-			self._validate_pos_payment_accounts()
+		"""Recalculate tender totals after ERPNext resolves payment accounts."""
+		super().before_save()
+		if cint(self.get("is_pos")):
+			self.set_paid_amount()
 
-	def calculate_contribution(self):
-		"""Use per-line Item Group commission rates when item-level SP is in play."""
-		from pos_next.pos_next.utils.sales_person_commission import (
-			apply_item_level_contribution,
-			needs_item_level_contribution,
+	def before_submit(self):
+		"""Persist currency-correct paid totals before ERPNext writes the invoice."""
+		super().before_submit()
+		if not cint(self.get("is_pos")):
+			return
+
+		self.set_paid_amount()
+		self.change_amount = max(0, flt(self.paid_amount) - flt(self.grand_total))
+		self.outstanding_amount = max(
+			0,
+			flt(self.grand_total) - flt(self.paid_amount) - flt(self.write_off_amount),
 		)
-
-		if needs_item_level_contribution(self) or getattr(self.flags, "pos_commission_breakdown", None):
-			apply_item_level_contribution(self)
-			# Same disabled-Sales-Person check ERPNext's calculate_contribution runs
-			# (skipped for offline sync / returns, see validate_sales_team below)
-			self.validate_sales_team(self.get("sales_team") or [])
-			return
-
-		super().calculate_contribution()
-
-	def validate_sales_team(self, sales_team):
-		"""ERPNext rejects disabled Sales Persons on the sales team.
-
-		POS flows that must accept what was already recorded (offline sync,
-		returns) set ``flags.pos_allow_disabled_sales_persons``: the Sales Person
-		was valid when the sale happened, so the commission (or its reversal)
-		must still go to them.
-		"""
-		if getattr(self.flags, "pos_allow_disabled_sales_persons", False):
-			return
-		parent = getattr(super(), "validate_sales_team", None)
-		if parent:
-			parent(sales_team)
-
-	def on_submit(self):
-		# Re-align after fetch_from so ERPNext's loyalty branch does not run on a
-		# credit note whose original invoice has no loyalty_program.
-		from pos_next.api.sales_invoice_hooks import sync_return_loyalty_program
-
-		sync_return_loyalty_program(self)
-		super().on_submit()
-
-	def _ensure_pos_customer(self):
-		"""POS invoices always need a customer for Receivable GL entries (debit_to)."""
-		customer = _resolve_pos_customer(self)
-		if not customer:
-			frappe.throw(
-				_(
-					"Customer is required. Please select a customer or configure a default customer in POS Profile."
-				),
-				title=_("Customer Required"),
-			)
-
-		self.customer = customer
-		if not self.customer_name:
-			self.customer_name = frappe.db.get_value("Customer", customer, "customer_name")
-
-	def _payments_as_erpnext_stores_them(self):
-		"""Clients send money as positive amounts; a POS return stores its payments as negative ones.
-
-		ERPNext's own return builder (``make_return_doc``) turns the original positive payment into
-		``-1 * amount``, and ``verify_payment_amount_is_negative`` refuses a POS return with a positive
-		row. The direction comes from ``is_return``, so a client does not have to encode it. Everything
-		derived from the rows (paid amount, base amounts, outstanding, GL and ledger entries) is then
-		ERPNext's own calculation.
-		"""
-		if not self.is_return:
-			return
-		for payment in self.payments:
-			payment.amount = -abs(flt(payment.amount))
-
-	def _stamp_customer_on_items(self):
-		"""Put the invoice customer on every item row, when Sales Invoice Item has a Customer
-		accounting dimension, so item-level GL entries carry it.
-
-		Always overwrite: a draft re-saved with another customer would otherwise keep the previous one
-		on its rows.
-		"""
-		if not frappe.get_meta("Sales Invoice Item", cached=True).has_field("customer"):
-			return
-		for item in self.items:
-			if item.get("customer") != self.customer:
-				item.customer = self.customer
 
 	def make_pos_gl_entries(self, gl_entries):
 		"""
@@ -204,7 +185,32 @@ class CustomSalesInvoice(SalesInvoice):
 
 			for payment_mode in self.payments:
 				if skip_change_gl_entries and payment_mode.account == self.account_for_change_amount:
-					payment_mode.base_amount -= flt(self.change_amount)
+					change_base_amount = flt(self.change_amount * (self.conversion_rate or 1))
+					payment_account_currency = get_account_currency(payment_mode.account)
+					if payment_account_currency != self.company_currency:
+						from erpnext.setup.utils import get_exchange_rate
+
+						payment_rate = get_exchange_rate(
+							payment_account_currency,
+							self.company_currency,
+							self.posting_date,
+						)
+						if not payment_rate:
+							frappe.throw(
+								_("Exchange rate not found for {0} to {1} on {2}").format(
+									payment_account_currency, self.company_currency, self.posting_date
+								)
+							)
+						payment_mode.amount -= flt(
+							change_base_amount / payment_rate,
+							self.precision("amount", payment_mode),
+						)
+					else:
+						payment_mode.amount -= flt(
+							self.change_amount,
+							self.precision("amount", payment_mode),
+						)
+					payment_mode.base_amount -= change_base_amount
 
 				against_voucher = self.name
 				if self.is_return and self.return_against and not self.update_outstanding_for_self:
@@ -235,30 +241,22 @@ class CustomSalesInvoice(SalesInvoice):
 						self.party_account_currency,
 						item=self,
 					)
-				)
-
-				# Debit the payment-mode account (Cash/Bank/another Receivable, etc.)
-				payment_mode_account_currency = get_account_currency(payment_mode.account)
-				party_type, party = self.get_party_and_party_type_for_pos_gl_entry(
-					payment_mode.mode_of_payment, payment_mode.account
-				)
-
-				gl_entries.append(
-					self.get_gl_dict(
-						{
-							"account": payment_mode.account,
-							"party_type": party_type,
-							"party": party,
-							"against": self.customer,
-							"debit": payment_mode.base_amount,
-							"debit_in_account_currency": payment_mode.base_amount
-							if payment_mode_account_currency == self.company_currency
-							else payment_mode.amount,
-							"debit_in_transaction_currency": payment_mode.amount,
-							"cost_center": self.cost_center,
-						},
-						payment_mode_account_currency,
-						item=self,
+					gl_entries.append(
+						self.get_gl_dict(
+							{
+								"account": payment_mode.account,
+								"party_type": party_type,
+								"party": party,
+								"against": self.customer,
+								"debit": payment_mode.base_amount,
+								"debit_in_account_currency": payment_mode.base_amount
+								if payment_mode_account_currency == self.company_currency
+								else payment_mode.amount,
+								"cost_center": self.cost_center,
+							},
+							payment_mode_account_currency,
+							item=self,
+						)
 					)
 				)
 
@@ -304,6 +302,35 @@ class CustomSalesInvoice(SalesInvoice):
 		):
 			if len(self.payments) == 0 and cint(self.is_pos) and flt(self.grand_total) > 0:
 				return
+
+		# ERPNext assigns the Mode of Payment account in before_save, after its
+		# initial paid-total calculation. Recalculate here with the resolved account
+		# immediately before POS validation and GL entry creation.
+		if cint(self.is_pos):
+			self.set_paid_amount()
+			if self.paid_amount > self.grand_total:
+				self.change_amount = flt(
+					self.paid_amount - self.grand_total,
+					self.precision("change_amount"),
+				)
+				if self.meta.has_field("base_change_amount"):
+					self.base_change_amount = flt(
+						self.change_amount * (self.conversion_rate or 1),
+						self.precision("base_change_amount"),
+					)
+			self.outstanding_amount = max(
+				0,
+				flt(self.grand_total)
+				- flt(self.paid_amount)
+				- flt(self.write_off_amount),
+			)
+			if self.meta.has_field("base_outstanding_amount"):
+				self.base_outstanding_amount = max(
+					0,
+					flt(self.base_grand_total)
+					- flt(self.base_paid_amount)
+					- flt(self.base_write_off_amount),
+				)
 
 		super().validate_pos_paid_amount()
 

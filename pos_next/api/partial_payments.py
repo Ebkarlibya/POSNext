@@ -342,11 +342,11 @@ def create_payment_entry(
 	invoice_name: str,
 	amount: float,
 	mode_of_payment: str = DEFAULT_PAYMENT_MODE,
-	payment_account: str | None = None,
-	reference_no: str | None = None,
-	remarks: str | None = None,
-	posting_date: str | None = None,
-	pos_opening_shift: str | None = None,
+	payment_account: Optional[str] = None,
+	reference_no: Optional[str] = None,
+	remarks: Optional[str] = None,
+	posting_date: Optional[str] = None,
+	bank_amount: Optional[float] = None,
 ) -> str:
 	"""
 	Create a proper Payment Entry that updates Payment Ledger.
@@ -364,7 +364,8 @@ def create_payment_entry(
 
 	Args:
 	    invoice_name: Sales Invoice name
-	    amount: Payment amount (must be positive)
+	    amount: Payment amount in invoice currency (must be positive)
+	    bank_amount: Optional amount in the payment account currency
 	    mode_of_payment: Mode of Payment name
 	    payment_account: Optional specific account to use
 	    reference_no: Optional reference number
@@ -387,6 +388,10 @@ def create_payment_entry(
 	amount = flt(amount)
 	if amount <= 0:
 		frappe.throw(_("Payment amount must be greater than zero"))
+	if bank_amount is not None:
+		bank_amount = flt(bank_amount)
+		if bank_amount <= 0:
+			frappe.throw(_("Bank amount must be greater than zero"))
 
 	# Get invoice using ORM with permission check
 	try:
@@ -455,6 +460,7 @@ def create_payment_entry(
 			invoice_name,
 			party_amount=amount,
 			bank_account=payment_account,
+			bank_amount=bank_amount,
 			reference_date=posting_date,
 		)
 		pe.posting_date = posting_date
@@ -816,6 +822,7 @@ def add_payment_to_partial_invoice(invoice_name: str, payments, pos_opening_shif
 				mode_of_payment=mode_of_payment,
 				payment_account=payment_account,
 				reference_no=reference_no,
+				bank_amount=payment.get("bank_amount"),
 				remarks=f"POS Payment - {mode_of_payment}",
 				pos_opening_shift=pos_opening_shift,
 			)

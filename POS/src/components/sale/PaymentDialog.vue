@@ -881,6 +881,17 @@
 									>
 										{{ formatCurrency(totalPaid) }}
 									</div>
+									<div
+										v-for="payment in paymentEntries"
+										:key="`${payment.mode_of_payment}-${payment.currency || currency}`"
+										class="mt-1 text-[10px] leading-tight text-blue-700"
+									>
+										<span>{{ payment.mode_of_payment }}: </span>
+										<strong>{{ formatCurrency(payment.amount, payment.currency || currency) }}</strong>
+										<span v-if="(payment.currency || currency) !== currency">
+											≈ {{ formatCurrency(payment.base_amount ?? (payment.amount * payment.exchange_rate)) }}
+										</span>
+									</div>
 								</div>
 								<!-- Remaining / Change (Right Half) -->
 								<div
@@ -1212,7 +1223,15 @@
 											: 'text-blue-600 bg-blue-100',
 									]"
 								>
-									{{ formatCurrency(getMethodTotal(method.mode_of_payment)) }}
+									<div class="text-right leading-tight">
+										<div>{{ formatCurrency(getMethodTenderTotal(method.mode_of_payment), method.account_currency || currency) }}</div>
+										<div
+											v-if="(method.account_currency || currency) !== currency"
+											class="text-[8px] font-normal opacity-75"
+										>
+											≈ {{ formatCurrency(getMethodTotal(method.mode_of_payment)) }}
+										</div>
+									</div>
 								</span>
 							</button>
 							<!-- Credit Balance as Payment Method -->
@@ -1371,26 +1390,30 @@
 							{{
 								isExactAmountModeActive && !isCashPaymentMethod(lastSelectedMethod)
 									? __("Exact amount only")
-									: __("Quick amounts for {0}", [
+									: __("Quick amounts for {0} ({1})", [
 											__(lastSelectedMethod.mode_of_payment),
+											getPaymentCurrency(lastSelectedMethod),
 									  ])
 							}}
 						</div>
 						<div class="grid grid-cols-4 gap-1.5">
 							<button
-								v-for="amount in quickAmounts"
-								:key="amount"
-								@click="addCustomPayment(lastSelectedMethod, amount)"
-								:disabled="isQuickAmountDisabled(amount)"
+								v-for="option in quickAmountOptions"
+								:key="option.tenderAmount"
+								@click="addCustomPayment(lastSelectedMethod, option.tenderAmount)"
+								:disabled="isQuickAmountDisabled(option.baseAmount)"
 								:class="[
 									'font-semibold rounded-lg border-2 transition-all',
 									isCompactMode ? 'px-2 py-2 text-sm' : 'px-2 py-2 text-sm',
-									isQuickAmountDisabled(amount)
+									isQuickAmountDisabled(option.baseAmount)
 										? 'bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed'
 										: 'bg-white border-gray-200 hover:border-blue-400 hover:bg-blue-50 text-gray-700 hover:text-blue-600',
 								]"
 							>
-								{{ formatCurrency(amount) }}
+								<div>{{ formatCurrency(option.tenderAmount, getPaymentCurrency(lastSelectedMethod)) }}</div>
+								<div v-if="getPaymentCurrency(lastSelectedMethod) !== currency" class="text-[9px] font-normal opacity-70">
+									≈ {{ formatCurrency(option.baseAmount) }}
+								</div>
 							</button>
 						</div>
 					</div>
@@ -1427,19 +1450,22 @@
 								:class="isSmallMobile ? 'gap-0.5' : 'gap-1'"
 							>
 								<button
-									v-for="amount in quickAmounts"
-									:key="amount"
-									@click="addCustomPayment(lastSelectedMethod, amount)"
-									:disabled="isQuickAmountDisabled(amount)"
+									v-for="option in quickAmountOptions"
+									:key="option.tenderAmount"
+									@click="addCustomPayment(lastSelectedMethod, option.tenderAmount)"
+									:disabled="isQuickAmountDisabled(option.baseAmount)"
 									:class="[
 										'font-semibold rounded border transition-colors',
 										isSmallMobile ? 'py-1 text-[10px]' : 'py-1.5 text-xs',
-										isQuickAmountDisabled(amount)
+										isQuickAmountDisabled(option.baseAmount)
 											? 'bg-gray-50 border-gray-100 text-gray-300 cursor-not-allowed'
 											: 'bg-white border-gray-200 text-gray-700 active:bg-blue-50 active:border-blue-400',
 									]"
 								>
-									{{ formatCurrency(amount) }}
+									<div>{{ formatCurrency(option.tenderAmount, getPaymentCurrency(lastSelectedMethod)) }}</div>
+									<div v-if="getPaymentCurrency(lastSelectedMethod) !== currency" class="text-[8px] font-normal opacity-70">
+										≈ {{ formatCurrency(option.baseAmount) }}
+									</div>
 								</button>
 							</div>
 
@@ -1455,7 +1481,7 @@
 												? 'text-gray-300'
 												: 'text-gray-400',
 										]"
-										>{{ currencySymbol }}</span
+										>{{ selectedPaymentCurrencySymbol }}</span
 									>
 									<input
 										v-model="mobileCustomAmount"
@@ -1548,7 +1574,7 @@
 							>
 								<!-- Pay Full Amount Button -->
 								<button
-									@click="addCustomPayment(lastSelectedMethod, remainingAmount)"
+									@click="addCustomPayment(lastSelectedMethod, getTenderAmountForBase(remainingAmount))"
 									:class="[
 										'font-bold rounded-lg bg-green-500 text-white active:bg-green-600 flex items-center justify-center',
 										mobileButtonSize.height,
@@ -1637,7 +1663,7 @@
 							<!-- Single Pay button (when no credit sale option) -->
 							<button
 								v-else-if="lastSelectedMethod && remainingAmount > 0"
-								@click="addCustomPayment(lastSelectedMethod, remainingAmount)"
+								@click="addCustomPayment(lastSelectedMethod, getTenderAmountForBase(remainingAmount))"
 								:disabled="isSubmitting"
 								:class="[
 									'w-full font-bold rounded-lg flex items-center justify-center',
@@ -1745,7 +1771,7 @@
 									isCompactMode ? 'text-xl' : 'text-2xl',
 								]"
 							>
-								<span>{{ currencySymbol }}</span>
+								<span>{{ selectedPaymentCurrencySymbol }}</span>
 								<span class="font-mono tracking-wider">{{
 									numpadDisplay || "0.00"
 								}}</span>
@@ -2068,8 +2094,8 @@
 import { usePOSSettingsStore } from "@/stores/posSettings";
 import {
 	DEFAULT_CURRENCY,
-	formatCurrency as formatCurrencyUtil,
-	getCurrencySymbol,
+	formatCurrencyNumber,
+	getPrecision,
 	roundCurrency,
 } from "@/utils/currency";
 import { offlineWorker } from "@/utils/offline/workerClient";
@@ -2180,6 +2206,72 @@ const show = computed({
 const paymentMethods = ref([]);
 const loadingPaymentMethods = ref(false);
 const lastSelectedMethod = ref(null);
+// Exchange-rate information, keyed by Mode of Payment.
+const paymentExchangeRates = ref({});
+
+const loadingExchangeRate = ref(false);
+
+async function loadPaymentExchangeRate(method) {
+    if (!method) return null;
+
+    const paymentCurrency = method.account_currency || props.currency;
+
+    // No conversion is needed for same-currency payments.
+    if (paymentCurrency === props.currency) {
+        return {
+            payment_currency: paymentCurrency,
+            company_currency: props.currency,
+            exchange_rate: 1,
+        };
+    }
+
+    // Offline foreign-currency payments must not use an assumed rate.
+    if (props.isOffline) {
+        showWarning(
+            __("Exchange rates for foreign-currency payments are unavailable offline.")
+        );
+        return null;
+    }
+
+    const methodName = method.mode_of_payment;
+
+    // Reuse an already fetched rate.
+    if (paymentExchangeRates.value[methodName]) {
+        return paymentExchangeRates.value[methodName];
+    }
+
+    try {
+        loadingExchangeRate.value = true;
+
+        const result = await call(
+            "pos_next.api.payment_currency.get_mode_of_payment_exchange_rate",
+            {
+                mode_of_payment: methodName,
+                company: props.company,
+            }
+        );
+
+        const rate = result?.message || result;
+
+        if (!rate?.exchange_rate || rate.exchange_rate <= 0) {
+            throw new Error("Invalid exchange rate returned by the server");
+        }
+
+        paymentExchangeRates.value[methodName] = rate;
+
+        log.debug("[PaymentDialog] Exchange rate loaded:", rate);
+
+        return rate;
+    } catch (error) {
+        log.error("[PaymentDialog] Failed to load exchange rate:", error);
+        showWarning(
+            __("Could not load the exchange rate for {0}.", [methodName])
+        );
+        return null;
+    } finally {
+        loadingExchangeRate.value = false;
+    }
+}
 // "Pay on Receivable Account": AR accounts offered as payment options. Selecting one makes
 // it the single active payment way (like Cash); the amount allocated to it becomes the
 // invoice outstanding on that account (its debit_to).
@@ -2311,6 +2403,7 @@ const paymentMethodsResource = createResource({
 		if (paymentMethods.value.length > 0) {
 			const defaultMethod = paymentMethods.value.find((m) => m.default);
 			lastSelectedMethod.value = defaultMethod || paymentMethods.value[0];
+			if (!props.isOffline) loadPaymentExchangeRate(lastSelectedMethod.value);
 		}
 		// Identify wallet payment methods
 		identifyWalletPaymentMethods();
@@ -2736,10 +2829,13 @@ async function loadPaymentMethods() {
 }
 
 // Currency symbol for display
-const currencySymbol = computed(() => getCurrencySymbol(props.currency));
+const currencySymbol = computed(() => props.currency);
+const selectedPaymentCurrencySymbol = computed(
+	() => lastSelectedMethod.value?.account_currency || props.currency
+);
 
 const totalPaid = computed(() => {
-	const sum = paymentEntries.value.reduce((sum, entry) => sum + (entry.amount || 0), 0);
+	const sum = paymentEntries.value.reduce((sum, entry) => sum + (entry.base_amount ?? entry.amount ?? 0), 0);
 	return roundCurrency(sum);
 });
 
@@ -3010,6 +3106,42 @@ const isLastMethodCash = computed(() => {
 	return !lastSelectedMethod.value || isCashPaymentMethod(lastSelectedMethod.value);
 });
 const { quickAmounts } = useQuickAmounts(remainingAmount, isLastMethodCash);
+const quickAmountOptions = computed(() => {
+	const method = lastSelectedMethod.value;
+	const rate = Number(paymentExchangeRates.value[method?.mode_of_payment]?.exchange_rate || 1);
+	const tenderCurrency = getPaymentCurrency(method);
+	return quickAmounts.value.map((baseAmount) => ({
+		baseAmount,
+		tenderAmount: roundTenderAmount(baseAmount / rate, tenderCurrency),
+	}));
+});
+
+function getPaymentCurrency(method) {
+	return method?.account_currency || props.currency;
+}
+
+function getTenderAmountForBase(baseAmount, method = lastSelectedMethod.value) {
+	const rate = Number(paymentExchangeRates.value[method?.mode_of_payment]?.exchange_rate || 1);
+	return roundTenderAmount(baseAmount / rate, getPaymentCurrency(method));
+}
+
+function roundTenderAmount(amount, tenderCurrency) {
+	if (!tenderCurrency || tenderCurrency === props.currency) return roundCurrency(amount);
+	const precision = getCurrencyPrecision(tenderCurrency);
+	return Number((Number(amount || 0) + Number.EPSILON).toFixed(precision));
+}
+
+function getCurrencyPrecision(currency) {
+	if (!currency || currency === props.currency) return getPrecision().currency;
+	try {
+		return new Intl.NumberFormat("en", {
+			style: "currency",
+			currency,
+		}).resolvedOptions().maximumFractionDigits;
+	} catch {
+		return getPrecision().currency;
+	}
+}
 
 // Whether a quick amount button should be disabled in exact-amount mode
 // Non-cash methods can only pay the exact remaining — no rounding allowed
@@ -3134,9 +3266,22 @@ watch(show, (newVal) => {
 // ===========================================
 
 // Select payment method (tap action)
-function selectPaymentMethod(method) {
-	lastSelectedMethod.value = method;
-	log.debug("[PaymentDialog] Selected payment method:", method.mode_of_payment);
+async function selectPaymentMethod(method) {
+    if (!method) return;
+
+    // Load the exchange rate before selecting the payment method.
+    const rate = await loadPaymentExchangeRate(method);
+
+    // Do not select the method if its exchange rate is unavailable.
+    if (!rate) return;
+
+    lastSelectedMethod.value = method;
+
+    log.debug("[PaymentDialog] Selected payment method:", {
+        method: method.mode_of_payment,
+        payment_currency: rate.payment_currency,
+        exchange_rate: rate.exchange_rate,
+    });
 }
 
 // "Pay on Receivable Account": choose the account that holds the unpaid balance (the
@@ -3199,22 +3344,23 @@ function switchToNextPaymentMethod(partialAmount) {
 // Consolidate payment entries: if a row with the same mode already exists,
 // add to it instead of creating a duplicate row.
 function _upsertPaymentEntry(method, amt) {
-	if (isReceivablePaymentMethod(method) && !hasCustomerForPayment.value) {
-		showWarning(
-			__("Please select a customer before paying with {0}", [method.mode_of_payment])
-		);
-		return;
-	}
-
+	const rateInfo = paymentExchangeRates.value[method.mode_of_payment];
+	const rate = Number(rateInfo?.exchange_rate || 1);
+	const tenderCurrency = rateInfo?.payment_currency || getPaymentCurrency(method);
+	const tenderAmount = roundTenderAmount(amt, tenderCurrency);
 	const existing = paymentEntries.value.find(
 		(e) => e.mode_of_payment === method.mode_of_payment && !e.is_customer_credit
 	);
 	if (existing) {
-		existing.amount = roundCurrency((existing.amount || 0) + amt);
+		existing.amount = roundTenderAmount((existing.amount || 0) + tenderAmount, tenderCurrency);
+		existing.base_amount = roundCurrency(existing.amount * rate);
 	} else {
 		paymentEntries.value.push({
 			mode_of_payment: method.mode_of_payment,
-			amount: roundCurrency(amt),
+			amount: tenderAmount,
+			currency: tenderCurrency,
+			exchange_rate: rate,
+			base_amount: roundCurrency(amt * rate),
 			type: method.type || __("Cash"),
 			is_wallet_payment: isWalletPaymentMethod(method.mode_of_payment),
 		});
@@ -3222,12 +3368,14 @@ function _upsertPaymentEntry(method, amt) {
 }
 
 // Quick add payment (long press action)
-function quickAddPayment(method) {
+async function quickAddPayment(method) {
 	if (remainingAmount.value <= 0) return;
+	const rate = await loadPaymentExchangeRate(method);
+	if (!rate) return;
 
 	lastSelectedMethod.value = method;
 
-	let amt = remainingAmount.value;
+	let amt = remainingAmount.value / Number(rate.exchange_rate || 1);
 	let isPartialWalletPayment = false;
 
 	// Wallet payment validation: limit to available balance
@@ -3253,7 +3401,7 @@ function quickAddPayment(method) {
 				);
 				return m && !isCashPaymentMethod(m) && !entry.is_customer_credit;
 			})
-			.reduce((sum, entry) => sum + (entry.amount || 0), 0);
+			.reduce((sum, entry) => sum + (entry.base_amount ?? entry.amount ?? 0), 0);
 
 		const maxAllowed = roundCurrency(props.grandTotal) - currentNonCashTotal;
 
@@ -3345,6 +3493,8 @@ watch(overpayConfirmVisible, (visible) => {
 
 // Add custom amount for a method
 async function addCustomPayment(method, amount) {
+	const exchangeRateInfo = await loadPaymentExchangeRate(method);
+	if (!exchangeRateInfo) return;
 	log.debug("[PaymentDialog] Add custom payment:", {
 		method: method.mode_of_payment,
 		amount: amount,
@@ -3382,7 +3532,7 @@ async function addCustomPayment(method, amount) {
 		}
 
 		// Warn and reject if amount doesn't match exact remaining (use rounded comparison to avoid floating-point issues)
-		if (roundCurrency(amt) !== maxAllowed) {
+		if (roundCurrency(amt * Number(paymentExchangeRates.value[method.mode_of_payment]?.exchange_rate || 1)) !== maxAllowed) {
 			showWarning(
 				__("Non-cash payment must equal {0} exactly", [formatCurrency(maxAllowed)])
 			);
@@ -3602,12 +3752,26 @@ function completePayment() {
 	show.value = false;
 }
 
-function formatCurrency(amount) {
-	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+function formatCurrency(amount, currency = props.currency) {
+	const value = Number.parseFloat(amount || 0);
+	const formatted =
+		currency === props.currency
+			? formatCurrencyNumber(value)
+			: new Intl.NumberFormat("en", {
+					minimumFractionDigits: getCurrencyPrecision(currency),
+					maximumFractionDigits: getCurrencyPrecision(currency),
+				}).format(value);
+	return `${currency} ${formatted}`;
 }
 
 // Get total amount for a specific payment method
 function getMethodTotal(methodName) {
+	return paymentEntries.value
+		.filter((entry) => entry.mode_of_payment === methodName)
+		.reduce((sum, entry) => sum + (entry.base_amount ?? entry.amount ?? 0), 0);
+}
+
+function getMethodTenderTotal(methodName) {
 	return paymentEntries.value
 		.filter((entry) => entry.mode_of_payment === methodName)
 		.reduce((sum, entry) => sum + (entry.amount || 0), 0);

@@ -890,6 +890,9 @@ export function useInvoice() {
 				mode_of_payment: payment.mode_of_payment,
 				amount: payment.amount,
 				type: payment.type,
+				...(payment.currency ? { currency: payment.currency } : {}),
+				...(payment.exchange_rate ? { exchange_rate: payment.exchange_rate } : {}),
+				...(payment.base_amount != null ? { base_amount: payment.base_amount } : {}),
 			}));
 	}
 

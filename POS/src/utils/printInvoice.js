@@ -46,7 +46,10 @@ function getSalesPersonNames(invoiceData) {
 function derivePaidAmount(invoiceData) {
 	if (invoiceData.paid_amount != null) return invoiceData.paid_amount;
 	if (!Array.isArray(invoiceData.payments)) return 0;
-	return invoiceData.payments.reduce((sum, p) => sum + (Number.parseFloat(p.amount) || 0), 0);
+	return invoiceData.payments.reduce(
+		(sum, p) => sum + (Number.parseFloat(p.base_amount ?? p.amount) || 0),
+		0
+	);
 }
 
 /** Sales Invoices not yet on the server (offline queue / local receipt id). */
@@ -326,10 +329,20 @@ export function buildReceiptHTML(invoiceData) {
 					<div style="font-weight: bold; margin-bottom: 5px; font-size: 12px;">${__("Payments:")}</div>
 					${invoiceData.payments
 						.map(
-							(p) =>
-								`<div class="payment-row"><span>${
+							(p) => {
+								const invoiceCurrency =
+									invoiceData.currency || invoiceData.company_currency || invoiceData.pos_currency;
+								const tenderCurrency = p.currency || p.account_currency || invoiceCurrency;
+								const isForeignTender =
+									invoiceCurrency && tenderCurrency && tenderCurrency !== invoiceCurrency;
+								return `<div class="payment-row"><span>${
 									p.mode_of_payment
-								}:</span><span>${formatCurrency(p.amount)}</span></div>`
+								}:</span><span>${tenderCurrency ? `${tenderCurrency} ` : ""}${formatCurrency(p.amount)}</span></div>${
+									isForeignTender
+										? `<div class="payment-row" style="font-size: 9px; font-weight: normal;"><span>≈ ${invoiceCurrency} equivalent</span><span>${invoiceCurrency} ${formatCurrency(p.base_amount ?? (Number(p.amount || 0) * Number(p.exchange_rate || 1)))}</span></div>`
+										: ""
+								}`;
+							}
 						)
 						.join("")}
 					<div class="payment-row total-paid"><span>${__("Total Paid:")}</span><span>${formatCurrency(

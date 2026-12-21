@@ -21,6 +21,7 @@ vi.mock("@/utils/offline/workerClient", () => ({
 vi.mock("@/utils/offline", () => ({
 	cacheCustomersFromServer: asyncNoop(),
 	cachePaymentMethodsFromServer: asyncNoop(),
+	cachePosCurrenciesFromServer: asyncNoop(),
 	cacheSalesPersonsFromServer: asyncNoop(),
 	syncOfflineInvoices: asyncNoop(),
 	syncOfflineExpenses: asyncNoop(),
@@ -49,7 +50,7 @@ describe("posSync offline preload: expense dialog data", () => {
 	it("skips the expense call when POS expense is disabled on the profile", async () => {
 		await usePOSSyncStore().preloadDataForOffline(
 			{ name: "P", posa_allow_pos_expense: 0 },
-			"SHIFT-1"
+			"SHIFT-1",
 		);
 
 		expect(call.mock.calls.map(([method]) => method)).not.toContain(EXPENSE_METHOD);
@@ -58,7 +59,7 @@ describe("posSync offline preload: expense dialog data", () => {
 	it("loads expense dialog data when POS expense is enabled", async () => {
 		await usePOSSyncStore().preloadDataForOffline(
 			{ name: "P", posa_allow_pos_expense: 1 },
-			"SHIFT-1"
+			"SHIFT-1",
 		);
 
 		expect(call.mock.calls.map(([method]) => method)).toContain(EXPENSE_METHOD);

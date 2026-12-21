@@ -208,21 +208,21 @@ export function buildReceiptHTML(invoiceData) {
 									? `<div class="item-discount"><span>${discountLabel} ${
 											item.discount_percentage
 												? `(${Number(item.discount_percentage).toFixed(
-														2
-												  )}%)`
+														2,
+													)}%)`
 												: ""
-									  }</span><span>-${formatCurrency(
-											item.discount_amount || 0
-									  )}</span></div>`
+										}</span><span>-${formatCurrency(
+											item.discount_amount || 0,
+										)}</span></div>`
 									: ""
 							}
 							${
 								item.serial_no
 									? `<div class="item-serials"><div class="item-serials-label">${__(
-											"Serial No:"
-									  )}</div><div class="item-serials-list">${String(
-											item.serial_no
-									  ).replace(/\n/g, ", ")}</div></div>`
+											"Serial No:",
+										)}</div><div class="item-serials-list">${String(
+											item.serial_no,
+										).replace(/\n/g, ", ")}</div></div>`
 									: ""
 							}
 						</div>`;
@@ -241,33 +241,33 @@ export function buildReceiptHTML(invoiceData) {
 				<div class="invoice-info">
 					<div><span>${__("Invoice #:")}</span><span><strong>${invoiceData.name}</strong></span></div>
 					<div><span>${__("Date:")}</span><span>${
-		invoiceData.posting_date && !invoiceData.posting_time
-			? formatDate(invoiceData.posting_date)
-			: formatDateTime(
-					invoiceData.posting_date
-						? `${invoiceData.posting_date} ${invoiceData.posting_time}`
-						: Date.now()
-			  )
-	}</span></div>
+						invoiceData.posting_date && !invoiceData.posting_time
+							? formatDate(invoiceData.posting_date)
+							: formatDateTime(
+									invoiceData.posting_date
+										? `${invoiceData.posting_date} ${invoiceData.posting_time}`
+										: Date.now(),
+								)
+					}</span></div>
 					${
 						invoiceData.customer_name || invoiceData.customer
 							? `<div><span>${__("Customer:")}</span><span>${
 									invoiceData.customer_name || invoiceData.customer
-							  }</span></div>`
+								}</span></div>`
 							: ""
 					}
 					${
 						salesPersonNames
 							? `<div><span>${__(
-									"Sales Person"
-							  )}:</span><span>${salesPersonNames}</span></div>`
+									"Sales Person",
+								)}:</span><span>${salesPersonNames}</span></div>`
 							: ""
 					}
 					${
 						invoiceData.coupon_code
 							? `<div><span>${__("Coupon:")}</span><span>${
 									invoiceData.coupon_code
-							  }</span></div>`
+								}</span></div>`
 							: ""
 					}
 					${
@@ -276,8 +276,8 @@ export function buildReceiptHTML(invoiceData) {
 							invoiceData.outstanding_amount > 0 &&
 							invoiceData.outstanding_amount < invoiceData.grand_total)
 							? `<div class="partial-status"><span>${__("Status:")}</span><span>${__(
-									"PARTIAL PAYMENT"
-							  )}</span></div>`
+									"PARTIAL PAYMENT",
+								)}</span></div>`
 							: ""
 					}
 				</div>
@@ -292,12 +292,12 @@ export function buildReceiptHTML(invoiceData) {
 						invoiceData.total_taxes_and_charges > 0
 							? `
 					<div class="total-row"><span>${__("Subtotal:")}</span><span>${formatCurrency(
-									(invoiceData.grand_total || 0) -
-										(invoiceData.total_taxes_and_charges || 0)
-							  )}</span></div>
+						(invoiceData.grand_total || 0) -
+							(invoiceData.total_taxes_and_charges || 0),
+					)}</span></div>
 					<div class="total-row"><span>${__("Tax:")}</span><span>${formatCurrency(
-									invoiceData.total_taxes_and_charges
-							  )}</span></div>`
+						invoiceData.total_taxes_and_charges,
+					)}</span></div>`
 							: ""
 					}
 					${
@@ -306,17 +306,17 @@ export function buildReceiptHTML(invoiceData) {
 					<div class="total-row" style="color: #28a745;"><span>Additional Discount${
 						invoiceData.additional_discount_percentage
 							? ` (${Number(invoiceData.additional_discount_percentage).toFixed(
-									1
-							  )}%)`
+									1,
+								)}%)`
 							: ""
 					}:</span><span>-${formatCurrency(
-									Math.abs(invoiceData.discount_amount)
-							  )}</span></div>`
+						Math.abs(invoiceData.discount_amount),
+					)}</span></div>`
 							: ""
 					}
 					<div class="total-row grand-total"><span>${__("TOTAL:")}</span><span>${formatCurrency(
-		invoiceData.grand_total
-	)}</span></div>
+						invoiceData.grand_total,
+					)}</span></div>
 				</div>
 
 				${
@@ -325,32 +325,46 @@ export function buildReceiptHTML(invoiceData) {
 				<div class="payments">
 					<div style="font-weight: bold; margin-bottom: 5px; font-size: 12px;">${__("Payments:")}</div>
 					${invoiceData.payments
-						.map(
-							(p) =>
-								`<div class="payment-row"><span>${
-									p.mode_of_payment
-								}:</span><span>${formatCurrency(p.amount)}</span></div>`
-						)
+						.map((p) => {
+							const invoiceCurr = invoiceData.currency || "";
+							const payCurr = p.account_currency || p.custom_payment_currency || "";
+							const isForeign =
+								payCurr &&
+								(!invoiceCurr || payCurr !== invoiceCurr) &&
+								Number(p.custom_exchange_rate || 1) !== 1;
+							const foreignSuffix = isForeign
+								? ` (${Number(p.custom_amount_in_payment_currency || 0).toFixed(
+										2,
+									)} ${payCurr} @ ${Number(
+										Number(p.custom_exchange_rate || 1).toFixed(4),
+									)})`
+								: "";
+							return `<div class="payment-row"><span>${
+								p.mode_of_payment
+							}${foreignSuffix}:</span><span>${formatCurrency(
+								p.amount,
+							)}</span></div>`;
+						})
 						.join("")}
 					<div class="payment-row total-paid"><span>${__("Total Paid:")}</span><span>${formatCurrency(
-								paidAmount
-						  )}</span></div>
+						paidAmount,
+					)}</span></div>
 					${
 						invoiceData.change_amount && invoiceData.change_amount > 0
 							? `<div class="payment-row" style="font-weight: bold; margin-top: 5px;"><span>${__(
-									"Change:"
-							  )}</span><span>${formatCurrency(
-									invoiceData.change_amount
-							  )}</span></div>`
+									"Change:",
+								)}</span><span>${formatCurrency(
+									invoiceData.change_amount,
+								)}</span></div>`
 							: ""
 					}
 					${
 						invoiceData.outstanding_amount && invoiceData.outstanding_amount > 0
 							? `<div class="outstanding-row"><span>${__(
-									"BALANCE DUE:"
-							  )}</span><span>${formatCurrency(
-									invoiceData.outstanding_amount
-							  )}</span></div>`
+									"BALANCE DUE:",
+								)}</span><span>${formatCurrency(
+									invoiceData.outstanding_amount,
+								)}</span></div>`
 							: ""
 					}
 				</div>`
@@ -373,10 +387,10 @@ function buildReceiptDocumentHTML(invoiceData, { includeControls = false } = {})
 		? `
 			<div class="no-print" style="text-align: center; margin-top: 20px;">
 				<button onclick="window.print()" style="padding: 10px 20px; font-size: 14px; cursor: pointer;">${__(
-					"Print Receipt"
+					"Print Receipt",
 				)}</button>
 				<button onclick="window.close()" style="padding: 10px 20px; font-size: 14px; cursor: pointer; margin-left: 10px;">${__(
-					"Close"
+					"Close",
 				)}</button>
 			</div>`
 		: "";
@@ -460,8 +474,8 @@ export async function printInvoice(invoiceData, printFormat = null, letterhead =
 			if (invoiceData.items?.length > 0) return printInvoiceCustom(invoiceData);
 			throw new Error(
 				__(
-					"This offline receipt is no longer in browser storage. Sync the invoice, then print from history."
-				)
+					"This offline receipt is no longer in browser storage. Sync the invoice, then print from history.",
+				),
 			);
 		}
 
@@ -488,8 +502,8 @@ export async function printInvoiceByName(invoiceName, printFormat = null, letter
 		if (!localDoc.items?.length) {
 			throw new Error(
 				__(
-					"This offline receipt is no longer in browser storage. Complete checkout again or sync, then print from history."
-				)
+					"This offline receipt is no longer in browser storage. Complete checkout again or sync, then print from history.",
+				),
 			);
 		}
 		const settings = await resolvePrintSettings(localDoc.pos_profile, printFormat, letterhead);
@@ -550,8 +564,8 @@ export async function silentPrintInvoice(invoiceName, printFormat = null) {
 		if (doc.items?.length > 0) return silentPrintInvoiceFromDoc(doc);
 		throw new Error(
 			__(
-				"This offline receipt is no longer in browser storage. Use browser print from the success dialog after checkout."
-			)
+				"This offline receipt is no longer in browser storage. Use browser print from the success dialog after checkout.",
+			),
 		);
 	}
 	const format = printFormat || DEFAULT_PRINT_FORMAT;

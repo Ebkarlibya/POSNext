@@ -9,7 +9,16 @@ const CACHE_STRUCTURE = {
 	customers: ["name", "customer_name", "mobile_no", "email_id"],
 	item_prices: ["price_list", "item_code", "price"],
 	local_stock: ["item_code", "warehouse", "actual_qty"],
-	payment_methods: ["mode_of_payment", "pos_profile", "default", "allow_in_returns", "type"],
+	payment_methods: [
+		"mode_of_payment",
+		"pos_profile",
+		"default",
+		"allow_in_returns",
+		"type",
+		"account",
+		"account_type",
+		"account_currency",
+	],
 };
 
 // Generate cache version from structure hash
@@ -101,7 +110,7 @@ export const initMemoryCache = async () => {
 
 		console.log(`Cache initialized: ${itemsCount} items, ${customersCount} customers`);
 		console.log(
-			`Cache ready: ${memory.cache_ready}, Stock ready: ${memory.stock_cache_ready}`
+			`Cache ready: ${memory.cache_ready}, Stock ready: ${memory.stock_cache_ready}`,
 		);
 
 		return true;
@@ -401,6 +410,48 @@ export async function getCachedPaymentMethods(posProfile) {
 	} catch (error) {
 		console.error("Error getting cached payment methods:", error);
 		return [];
+	}
+}
+
+/**
+ * Cache POS currencies and today's strict exchange rates from server
+ * @param {string} posProfile - POS Profile name
+ * @returns {Promise<object|null>} - Currencies payload with date & rates
+ */
+export async function cachePosCurrenciesFromServer(posProfile) {
+	try {
+		const result = await call("pos_next.api.pos_profile.get_pos_currencies_with_rates", {
+			pos_profile: posProfile,
+		});
+		const payload = result?.message || result || null;
+		if (payload && Array.isArray(payload.currencies)) {
+			const now = new Date();
+			const localDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+				2,
+				"0",
+			)}-${String(now.getDate()).padStart(2, "0")}`;
+			const stored = { ...payload, cached_local_day: localDay };
+			await setSetting(`pos_currencies:${posProfile}`, stored);
+			return stored;
+		}
+		return null;
+	} catch (error) {
+		console.error("Error caching POS currencies:", error);
+		throw error;
+	}
+}
+
+/**
+ * Get cached POS currencies payload for a POS Profile
+ * @param {string} posProfile - POS Profile name
+ * @returns {Promise<object|null>}
+ */
+export async function getCachedPosCurrencies(posProfile) {
+	try {
+		return await getSetting(`pos_currencies:${posProfile}`, null);
+	} catch (error) {
+		console.error("Error getting cached POS currencies:", error);
+		return null;
 	}
 }
 

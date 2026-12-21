@@ -4,16 +4,16 @@
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, flt, getdate, nowdate
 
 from pos_next.api.utilities import _parse_list_parameter, check_user_company
 
 
 @frappe.whitelist()
 def get_pos_profiles():
-	"""Get all POS Profiles accessible by current user"""
-	pos_profiles = frappe.db.sql(
-		"""
+    """Get all POS Profiles accessible by current user"""
+    pos_profiles = frappe.db.sql(
+        """
 		SELECT DISTINCT p.name, p.company, p.currency, p.warehouse,
 			p.selling_price_list, p.write_off_account, p.write_off_cost_center
 		FROM `tabPOS Profile` p
@@ -21,686 +21,963 @@ def get_pos_profiles():
 		WHERE p.disabled = 0 AND u.user = %s
 		ORDER BY p.name
 		""",
-		frappe.session.user,
-		as_dict=1,
-	)
+        frappe.session.user,
+        as_dict=1,
+    )
 
-	return pos_profiles
+    return pos_profiles
 
 
 @frappe.whitelist()
 def get_pos_profile_data(pos_profile):
-	"""Get detailed POS Profile data with hierarchical item groups for instant UI rendering."""
-	if not pos_profile:
-		frappe.throw(_("POS Profile is required"))
+    """Get detailed POS Profile data with hierarchical item groups for instant UI rendering."""
+    if not pos_profile:
+        frappe.throw(_("POS Profile is required"))
 
-	# Check if user has access to this POS Profile
-	has_access = frappe.db.exists("POS Profile User", {"parent": pos_profile, "user": frappe.session.user})
+    # Check if user has access to this POS Profile
+    has_access = frappe.db.exists(
+        "POS Profile User", {"parent": pos_profile, "user": frappe.session.user}
+    )
 
-	if not has_access:
-		frappe.throw(_("You don't have access to this POS Profile"))
+    if not has_access:
+        frappe.throw(_("You don't have access to this POS Profile"))
 
-	profile_doc = frappe.get_doc("POS Profile", pos_profile)
-	company_doc = frappe.get_doc("Company", profile_doc.company)
+    profile_doc = frappe.get_doc("POS Profile", pos_profile)
+    company_doc = frappe.get_doc("Company", profile_doc.company)
 
-	# Get POS Settings for this profile
-	pos_settings = get_pos_settings(pos_profile)
+    # Get POS Settings for this profile
+    pos_settings = get_pos_settings(pos_profile)
 
-	# Get hierarchical item groups (with child_groups info) in same call
-	# This eliminates a separate API call to get_item_groups
-	from pos_next.api.items import get_item_groups
+    # Get hierarchical item groups (with child_groups info) in same call
+    # This eliminates a separate API call to get_item_groups
+    from pos_next.api.items import get_item_groups
 
-	item_groups_with_hierarchy = get_item_groups(pos_profile)
+    item_groups_with_hierarchy = get_item_groups(pos_profile)
 
-	return {
-		"pos_profile": profile_doc,
-		"company": company_doc,
-		"pos_settings": pos_settings,
-		"item_groups_hierarchy": item_groups_with_hierarchy,  # NEW: includes child_groups
-		"print_settings": {
-			"auto_print": profile_doc.get("print_receipt_on_order_complete", 0),
-			"print_format": profile_doc.get("print_format"),
-			"letter_head": profile_doc.get("letter_head"),
-		},
-	}
+    return {
+        "pos_profile": profile_doc,
+        "company": company_doc,
+        "pos_settings": pos_settings,
+        "item_groups_hierarchy": item_groups_with_hierarchy,  # NEW: includes child_groups
+        "print_settings": {
+            "auto_print": profile_doc.get("print_receipt_on_order_complete", 0),
+            "print_format": profile_doc.get("print_format"),
+            "letter_head": profile_doc.get("letter_head"),
+        },
+    }
 
 
 @frappe.whitelist()
 def get_pos_settings(pos_profile):
-	"""Get POS Settings for a given POS Profile"""
-	from pos_next.api.constants import DEFAULT_POS_SETTINGS, POS_SETTINGS_FIELDS, merge_pos_settings
+    """Get POS Settings for a given POS Profile"""
+    from pos_next.api.constants import (
+        DEFAULT_POS_SETTINGS,
+        POS_SETTINGS_FIELDS,
+        merge_pos_settings,
+    )
 
-	if not pos_profile:
-		return DEFAULT_POS_SETTINGS.copy()
+    if not pos_profile:
+        return DEFAULT_POS_SETTINGS.copy()
 
-	try:
-		# Get POS Settings linked to this POS Profile
-		row = frappe.db.get_value(
-			"POS Settings", {"pos_profile": pos_profile, "enabled": 1}, POS_SETTINGS_FIELDS, as_dict=True
-		)
-		pos_settings = merge_pos_settings(row)
+    try:
+        # Get POS Settings linked to this POS Profile
+        row = frappe.db.get_value(
+            "POS Settings",
+            {"pos_profile": pos_profile, "enabled": 1},
+            POS_SETTINGS_FIELDS,
+            as_dict=True,
+        )
+        pos_settings = merge_pos_settings(row)
 
-		from pos_next.integrations.registry import extend_bootstrap_settings
+        from pos_next.integrations.registry import extend_bootstrap_settings
 
-		extend_bootstrap_settings(pos_settings, pos_profile)
-		return pos_settings
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get POS Settings Error")
-		return DEFAULT_POS_SETTINGS.copy()
+        extend_bootstrap_settings(pos_settings, pos_profile)
+        return pos_settings
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Get POS Settings Error")
+        return DEFAULT_POS_SETTINGS.copy()
 
 
 @frappe.whitelist()
 def get_payment_methods(pos_profile):
-	"""Get available payment methods from POS Profile with optimized queries"""
-	try:
-		# Validate pos_profile parameter
-		if not pos_profile:
-			frappe.throw(_("POS Profile is required"))
+    """Get available payment methods from POS Profile with optimized queries"""
+    try:
+        # Validate pos_profile parameter
+        if not pos_profile:
+            frappe.throw(_("POS Profile is required"))
 
-		# Get company from POS Profile
-		company = frappe.db.get_value("POS Profile", pos_profile, "company")
+        # Get company and base currency from POS Profile
+        profile_info = frappe.db.get_value(
+            "POS Profile", pos_profile, ["company", "currency"], as_dict=True
+        )
+        if not profile_info:
+            frappe.throw(_("POS Profile {0} does not exist").format(pos_profile))
+        company = profile_info.company
+        company_currency = (
+            frappe.get_cached_value("Company", company, "default_currency")
+            if company
+            else None
+        )
+        base_currency = profile_info.currency or company_currency or "USD"
+        today_str = nowdate()
 
-		from frappe.query_builder import DocType
-		from frappe.query_builder.functions import Coalesce
+        from frappe.query_builder import DocType
+        from frappe.query_builder.functions import Coalesce
 
-		POSPaymentMethod = DocType("POS Payment Method")
-		ModeOfPayment = DocType("Mode of Payment")
-		ModeOfPaymentAccount = DocType("Mode of Payment Account")
-		Account = DocType("Account")
+        POSPaymentMethod = DocType("POS Payment Method")
+        ModeOfPayment = DocType("Mode of Payment")
+        ModeOfPaymentAccount = DocType("Mode of Payment Account")
+        Account = DocType("Account")
 
-		# Single query with JOINs to get payment methods with type and account info
-		query = (
-			frappe.qb.from_(POSPaymentMethod)
-			.left_join(ModeOfPayment)
-			.on(POSPaymentMethod.mode_of_payment == ModeOfPayment.name)
-			.left_join(ModeOfPaymentAccount)
-			.on(
-				(ModeOfPaymentAccount.parent == ModeOfPayment.name)
-				& (ModeOfPaymentAccount.company == company)
-			)
-			.left_join(Account)
-			.on(Account.name == ModeOfPaymentAccount.default_account)
-			.select(
-				POSPaymentMethod.mode_of_payment,
-				POSPaymentMethod.default,
-				POSPaymentMethod.allow_in_returns,
-				Coalesce(ModeOfPayment.type, "Cash").as_("type"),
-				Coalesce(Account.account_type, "").as_("account_type"),
-			)
-			.where(POSPaymentMethod.parent == pos_profile)
-			.orderby(POSPaymentMethod.idx)
-		)
+        # Single query with JOINs to get payment methods with type and account currency info
+        query = (
+            frappe.qb.from_(POSPaymentMethod)
+            .left_join(ModeOfPayment)
+            .on(POSPaymentMethod.mode_of_payment == ModeOfPayment.name)
+            .left_join(ModeOfPaymentAccount)
+            .on(
+                (ModeOfPaymentAccount.parent == ModeOfPayment.name)
+                & (ModeOfPaymentAccount.company == company)
+            )
+            .left_join(Account)
+            .on(Account.name == ModeOfPaymentAccount.default_account)
+            .select(
+                POSPaymentMethod.mode_of_payment,
+                POSPaymentMethod.default,
+                POSPaymentMethod.allow_in_returns,
+                Coalesce(ModeOfPayment.type, "Cash").as_("type"),
+                Coalesce(Account.name, "").as_("account"),
+                Coalesce(Account.account_type, "").as_("account_type"),
+                Coalesce(Account.account_currency, "").as_("account_currency"),
+            )
+            .where(POSPaymentMethod.parent == pos_profile)
+            .orderby(POSPaymentMethod.idx)
+        )
 
-		payment_methods = query.run(as_dict=True)
-		return payment_methods
-	except Exception as e:
-		frappe.log_error(frappe.get_traceback(), "Get Payment Methods Error")
-		frappe.throw(_("Error fetching payment methods: {0}").format(str(e)))
+        payment_methods = query.run(as_dict=True)
+
+        # Batch-resolve today's strict daily exchange rate for every payment method's account currency
+        method_currencies = [
+            (m.get("account_currency") or base_currency).strip()
+            for m in payment_methods
+        ]
+        rates_map = get_daily_rates_map(
+            base_currency, method_currencies, posting_date=today_str
+        )
+
+        for m in payment_methods:
+            acct_curr = (m.get("account_currency") or "").strip() or base_currency
+            is_foreign = acct_curr != base_currency
+            rate = 1.0 if not is_foreign else rates_map.get(acct_curr)
+            has_rate = True if not is_foreign else bool(rate and flt(rate) > 0)
+            m["account_currency"] = acct_curr
+            m["base_currency"] = base_currency
+            m["is_foreign_currency"] = is_foreign
+            m["exchange_rate"] = flt(rate) if has_rate else None
+            m["has_today_rate"] = has_rate
+            m["rate_date"] = today_str
+
+        return payment_methods
+    except Exception as e:
+        frappe.log_error(frappe.get_traceback(), "Get Payment Methods Error")
+        frappe.throw(_("Error fetching payment methods: {0}").format(str(e)))
+
+
+def get_daily_rates_map(
+    target_currency: str, currencies: list[str], posting_date=None
+) -> dict[str, float | None]:
+    """Resolve strict same-day exchange rates from each currency in ``currencies`` to ``target_currency``.
+
+    Only ``Currency Exchange`` records whose ``date`` equals ``posting_date`` (defaults to today) are
+    accepted. Stale rates from earlier dates are intentionally ignored so POS foreign-currency tenders
+    always use an explicitly registered daily rate.
+    """
+    target_currency = (target_currency or "").strip()
+    if not target_currency:
+        return {}
+
+    target_date = getdate(posting_date or nowdate())
+    unique_currencies = {
+        c.strip() for c in (currencies or []) if isinstance(c, str) and c.strip()
+    }
+    foreign_currencies = sorted(unique_currencies - {target_currency})
+
+    rates: dict[str, float | None] = {target_currency: 1.0}
+    if not foreign_currencies:
+        return rates
+
+    all_involved = [*foreign_currencies, target_currency]
+    exchange_rows = frappe.get_all(
+        "Currency Exchange",
+        filters={
+            "date": target_date,
+            "from_currency": ["in", all_involved],
+            "to_currency": ["in", all_involved],
+        },
+        fields=[
+            "name",
+            "from_currency",
+            "to_currency",
+            "exchange_rate",
+            "for_selling",
+            "for_buying",
+        ],
+        # Prefer records dedicated to one side (e.g. for_selling=1, for_buying=0) over both-side records,
+        # then newest record name, matching ERPNext's same-day tie-breaking.
+        order_by="modified desc, name desc",
+    )
+
+    direct_candidates: dict[str, list[dict]] = {}
+    reverse_candidates: dict[str, list[dict]] = {}
+    for row in exchange_rows:
+        rate_val = flt(row.exchange_rate)
+        if rate_val <= 0:
+            continue
+        if (
+            row.to_currency == target_currency
+            and row.from_currency in foreign_currencies
+            and cint(row.for_selling)
+        ):
+            direct_candidates.setdefault(row.from_currency, []).append(row)
+        elif (
+            row.from_currency == target_currency
+            and row.to_currency in foreign_currencies
+            and cint(row.for_buying)
+        ):
+            reverse_candidates.setdefault(row.to_currency, []).append(row)
+
+    for curr in foreign_currencies:
+        if curr in direct_candidates:
+            # Selling-only record (for_buying=0) takes precedence over a generic (for_buying=1) record
+            best = sorted(direct_candidates[curr], key=lambda r: cint(r.for_buying))[0]
+            rates[curr] = flt(best.exchange_rate)
+        elif curr in reverse_candidates:
+            best_rev = sorted(
+                reverse_candidates[curr], key=lambda r: cint(r.for_selling)
+            )[0]
+            rev_rate = flt(best_rev.exchange_rate)
+            rates[curr] = flt(1.0 / rev_rate, 9) if rev_rate > 0 else None
+        else:
+            rates[curr] = None
+
+    return rates
+
+
+def get_daily_pos_exchange_rate(
+    from_currency: str, to_currency: str, posting_date=None
+) -> float | None:
+    """Return today's (or ``posting_date``'s) exact exchange rate from ``from_currency`` to ``to_currency``.
+
+    Returns ``1.0`` when both currencies match, or ``None`` when no valid ``Currency Exchange`` record
+    exists for that exact date.
+    """
+    from_currency = (from_currency or "").strip()
+    to_currency = (to_currency or "").strip()
+    if not from_currency or not to_currency:
+        return None
+    if from_currency == to_currency:
+        return 1.0
+
+    rates = get_daily_rates_map(to_currency, [from_currency], posting_date=posting_date)
+    rate = rates.get(from_currency)
+    return flt(rate) if rate and flt(rate) > 0 else None
+
+
+@frappe.whitelist()
+def get_pos_currencies_with_rates(
+    pos_profile: str, posting_date: str | None = None
+) -> dict:
+    """Return all enabled currencies with their read-only daily exchange rates for a POS Profile.
+
+    Accessible to cashiers assigned to ``pos_profile`` without requiring direct Desk permissions
+    on ``Currency Exchange``.
+    """
+    if not pos_profile:
+        frappe.throw(_("POS Profile is required"))
+
+    profile_row = frappe.db.get_value(
+        "POS Profile", pos_profile, ["name", "currency", "company"], as_dict=True
+    )
+    if not profile_row:
+        frappe.throw(_("POS Profile {0} does not exist").format(pos_profile))
+
+    has_access = frappe.db.exists(
+        "POS Profile User", {"parent": pos_profile, "user": frappe.session.user}
+    ) or frappe.has_permission("POS Profile", "read", pos_profile)
+    if not has_access:
+        frappe.throw(
+            _("You don't have access to this POS Profile"), frappe.PermissionError
+        )
+
+    company_currency = (
+        frappe.get_cached_value("Company", profile_row.company, "default_currency")
+        if profile_row.company
+        else None
+    )
+    base_currency = profile_row.currency or company_currency or "USD"
+    target_date = getdate(posting_date or nowdate())
+
+    enabled_currencies = frappe.get_all(
+        "Currency",
+        filters={"enabled": 1},
+        fields=["name", "currency_name", "symbol", "fraction", "number_format"],
+        order_by="name asc",
+    )
+
+    # Ensure the POS base currency is always present and listed first
+    by_name = {c.name: c for c in enabled_currencies}
+    if base_currency not in by_name and frappe.db.exists("Currency", base_currency):
+        base_doc = frappe.db.get_value(
+            "Currency",
+            base_currency,
+            ["name", "currency_name", "symbol", "fraction", "number_format"],
+            as_dict=True,
+        )
+        if base_doc:
+            by_name[base_currency] = base_doc
+
+    ordered_names = [
+        base_currency,
+        *[name for name in sorted(by_name.keys()) if name != base_currency],
+    ]
+    rates_map = get_daily_rates_map(
+        base_currency, ordered_names, posting_date=target_date
+    )
+
+    currencies_payload = []
+    for name in ordered_names:
+        c = by_name.get(name) or frappe._dict(
+            name=name, currency_name=name, symbol=name
+        )
+        is_base = name == base_currency
+        rate = 1.0 if is_base else rates_map.get(name)
+        has_rate = True if is_base else bool(rate and flt(rate) > 0)
+        currencies_payload.append(
+            {
+                "name": name,
+                "currency_name": c.get("currency_name") or name,
+                "symbol": c.get("symbol") or name,
+                "fraction": c.get("fraction") or "",
+                "number_format": c.get("number_format") or "",
+                "exchange_rate": flt(rate) if has_rate else None,
+                "has_today_rate": has_rate,
+                "is_base_currency": is_base,
+            }
+        )
+
+    return {
+        "base_currency": base_currency,
+        "company_currency": company_currency or base_currency,
+        "date": target_date.isoformat(),
+        "currencies": currencies_payload,
+    }
 
 
 @frappe.whitelist()
 def get_receivable_accounts(pos_profile):
-	"""Receivable accounts selectable for the "Pay on Receivable Account" feature.
+    """Receivable accounts selectable for the "Pay on Receivable Account" feature.
 
-	Lists every enabled, non-group Receivable account for the POS Profile's company,
-	excluding the company default receivable account (already covered by the existing
-	"Pay on Account" button). Returns an empty list when credit sales are not enabled
-	for the profile, so the feature stays hidden behind the same gate.
-	"""
-	if not pos_profile:
-		frappe.throw(_("POS Profile is required"))
+    Lists every enabled, non-group Receivable account for the POS Profile's company,
+    excluding the company default receivable account (already covered by the existing
+    "Pay on Account" button). Returns an empty list when credit sales are not enabled
+    for the profile, so the feature stays hidden behind the same gate.
+    """
+    if not pos_profile:
+        frappe.throw(_("POS Profile is required"))
 
-	company = frappe.db.get_value("POS Profile", pos_profile, "company")
-	if not company:
-		return []
+    company = frappe.db.get_value("POS Profile", pos_profile, "company")
+    if not company:
+        return []
 
-	allow_credit_sale = cint(
-		frappe.db.get_value("POS Settings", {"pos_profile": pos_profile}, "allow_credit_sale")
-	)
-	if not allow_credit_sale:
-		return []
+    allow_credit_sale = cint(
+        frappe.db.get_value(
+            "POS Settings", {"pos_profile": pos_profile}, "allow_credit_sale"
+        )
+    )
+    if not allow_credit_sale:
+        return []
 
-	default_ar = frappe.get_cached_value("Company", company, "default_receivable_account")
+    default_ar = frappe.get_cached_value(
+        "Company", company, "default_receivable_account"
+    )
 
-	accounts = frappe.get_all(
-		"Account",
-		filters={
-			"company": company,
-			"account_type": "Receivable",
-			"is_group": 0,
-			"disabled": 0,
-		},
-		fields=["name", "account_name", "account_currency"],
-		order_by="account_name asc",
-	)
+    accounts = frappe.get_all(
+        "Account",
+        filters={
+            "company": company,
+            "account_type": "Receivable",
+            "is_group": 0,
+            "disabled": 0,
+        },
+        fields=["name", "account_name", "account_currency"],
+        order_by="account_name asc",
+    )
 
-	return [a for a in accounts if a.name != default_ar]
+    return [a for a in accounts if a.name != default_ar]
 
 
 @frappe.whitelist()
 def get_taxes(pos_profile):
-	"""Get tax configuration from POS Profile"""
-	try:
-		if not pos_profile:
-			return []
+    """Get tax configuration from POS Profile"""
+    try:
+        if not pos_profile:
+            return []
 
-		# Get the POS Profile
-		profile_doc = frappe.get_cached_doc("POS Profile", pos_profile)
-		taxes_and_charges = getattr(profile_doc, "taxes_and_charges", None)
+        # Get the POS Profile
+        profile_doc = frappe.get_cached_doc("POS Profile", pos_profile)
+        taxes_and_charges = getattr(profile_doc, "taxes_and_charges", None)
 
-		if not taxes_and_charges:
-			return []
+        if not taxes_and_charges:
+            return []
 
-		# Get the tax template
-		template_doc = frappe.get_cached_doc("Sales Taxes and Charges Template", taxes_and_charges)
+        # Get the tax template
+        template_doc = frappe.get_cached_doc(
+            "Sales Taxes and Charges Template", taxes_and_charges
+        )
 
-		# Extract tax rows
-		taxes = []
-		for tax_row in template_doc.taxes:
-			taxes.append(
-				{
-					"account_head": tax_row.account_head,
-					"charge_type": tax_row.charge_type,
-					"rate": tax_row.rate,
-					"description": tax_row.description,
-					"included_in_print_rate": getattr(tax_row, "included_in_print_rate", 0),
-					"idx": tax_row.idx,
-				}
-			)
+        # Extract tax rows
+        taxes = []
+        for tax_row in template_doc.taxes:
+            taxes.append(
+                {
+                    "account_head": tax_row.account_head,
+                    "charge_type": tax_row.charge_type,
+                    "rate": tax_row.rate,
+                    "description": tax_row.description,
+                    "included_in_print_rate": getattr(
+                        tax_row, "included_in_print_rate", 0
+                    ),
+                    "idx": tax_row.idx,
+                }
+            )
 
-		return taxes
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get Taxes Error")
-		# Return empty array instead of throwing - taxes are optional
-		return []
+        return taxes
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Get Taxes Error")
+        # Return empty array instead of throwing - taxes are optional
+        return []
 
 
 @frappe.whitelist()
 def get_warehouses(pos_profile):
-	"""Get all warehouses for the company in POS Profile"""
-	try:
-		if not pos_profile:
-			return []
+    """Get all warehouses for the company in POS Profile"""
+    try:
+        if not pos_profile:
+            return []
 
-		# Get the company from POS Profile
-		company = frappe.db.get_value("POS Profile", pos_profile, "company")
+        # Get the company from POS Profile
+        company = frappe.db.get_value("POS Profile", pos_profile, "company")
 
-		if not company:
-			return []
+        if not company:
+            return []
 
-		# Get all active warehouses for the company
-		warehouses = frappe.get_list(
-			"Warehouse",
-			filters={"company": company, "disabled": 0, "is_group": 0},
-			fields=["name", "warehouse_name"],
-			order_by="warehouse_name",
-			limit_page_length=0,
-		)
+        # Get all active warehouses for the company
+        warehouses = frappe.get_list(
+            "Warehouse",
+            filters={"company": company, "disabled": 0, "is_group": 0},
+            fields=["name", "warehouse_name"],
+            order_by="warehouse_name",
+            limit_page_length=0,
+        )
 
-		# Return warehouses with human-readable names
-		return warehouses
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get Warehouses Error")
-		return []
+        # Return warehouses with human-readable names
+        return warehouses
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Get Warehouses Error")
+        return []
 
 
 @frappe.whitelist()
 def get_default_customer(pos_profile):
-	"""Get the default customer configured in POS Profile"""
-	try:
-		if not pos_profile:
-			return {"customer": None}
+    """Get the default customer configured in POS Profile"""
+    try:
+        if not pos_profile:
+            return {"customer": None}
 
-		# Get the default customer from POS Profile
-		default_customer = frappe.db.get_value("POS Profile", pos_profile, "customer")
+        # Get the default customer from POS Profile
+        default_customer = frappe.db.get_value("POS Profile", pos_profile, "customer")
 
-		if default_customer:
-			# Get customer details
-			customer_doc = frappe.get_doc("Customer", default_customer)
-			return {
-				"customer": default_customer,
-				"customer_name": customer_doc.customer_name,
-				"customer_group": customer_doc.customer_group,
-			}
+        if default_customer:
+            # Get customer details
+            customer_doc = frappe.get_doc("Customer", default_customer)
+            return {
+                "customer": default_customer,
+                "customer_name": customer_doc.customer_name,
+                "customer_group": customer_doc.customer_group,
+            }
 
-		return {"customer": None}
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get Default Customer Error")
-		return {"customer": None}
+        return {"customer": None}
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Get Default Customer Error")
+        return {"customer": None}
 
 
 @frappe.whitelist()
 def update_warehouse(pos_profile, warehouse):
-	"""Update warehouse in POS Profile"""
-	try:
-		if not pos_profile:
-			frappe.throw(_("POS Profile is required"))
+    """Update warehouse in POS Profile"""
+    try:
+        if not pos_profile:
+            frappe.throw(_("POS Profile is required"))
 
-		if not warehouse:
-			frappe.throw(_("Warehouse is required"))
+        if not warehouse:
+            frappe.throw(_("Warehouse is required"))
 
-		# Check if user has access to this POS Profile
-		has_access = frappe.db.exists(
-			"POS Profile User", {"parent": pos_profile, "user": frappe.session.user}
-		)
+        # Check if user has access to this POS Profile
+        has_access = frappe.db.exists(
+            "POS Profile User", {"parent": pos_profile, "user": frappe.session.user}
+        )
 
-		if not has_access and not frappe.has_permission("POS Profile", "write"):
-			frappe.throw(_("You don't have permission to update this POS Profile"))
+        if not has_access and not frappe.has_permission("POS Profile", "write"):
+            frappe.throw(_("You don't have permission to update this POS Profile"))
 
-		# Get POS Profile to check company
-		profile_doc = frappe.get_doc("POS Profile", pos_profile)
+        # Get POS Profile to check company
+        profile_doc = frappe.get_doc("POS Profile", pos_profile)
 
-		# Validate warehouse exists and is active
-		warehouse_doc = frappe.get_doc("Warehouse", warehouse)
-		if warehouse_doc.disabled:
-			frappe.throw(_("Warehouse {0} is disabled").format(warehouse))
+        # Validate warehouse exists and is active
+        warehouse_doc = frappe.get_doc("Warehouse", warehouse)
+        if warehouse_doc.disabled:
+            frappe.throw(_("Warehouse {0} is disabled").format(warehouse))
 
-		# Validate warehouse belongs to same company
-		if warehouse_doc.company != profile_doc.company:
-			frappe.throw(
-				_("Warehouse {0} belongs to {1}, but POS Profile belongs to {2}").format(
-					warehouse, warehouse_doc.company, profile_doc.company
-				)
-			)
+        # Validate warehouse belongs to same company
+        if warehouse_doc.company != profile_doc.company:
+            frappe.throw(
+                _(
+                    "Warehouse {0} belongs to {1}, but POS Profile belongs to {2}"
+                ).format(warehouse, warehouse_doc.company, profile_doc.company)
+            )
 
-		# Update the POS Profile
-		profile_doc.warehouse = warehouse
-		profile_doc.save()
+        # Update the POS Profile
+        profile_doc.warehouse = warehouse
+        profile_doc.save()
 
-		return {"success": True, "message": _("Warehouse updated successfully"), "warehouse": warehouse}
-	except Exception as e:
-		frappe.log_error(frappe.get_traceback(), "Update Warehouse Error")
-		frappe.throw(_("Error updating warehouse: {0}").format(str(e)))
+        return {
+            "success": True,
+            "message": _("Warehouse updated successfully"),
+            "warehouse": warehouse,
+        }
+    except Exception as e:
+        frappe.log_error(frappe.get_traceback(), "Update Warehouse Error")
+        frappe.throw(_("Error updating warehouse: {0}").format(str(e)))
 
 
 @frappe.whitelist()
 def get_wallet_payment_flags(methods):
-	"""
-	Get is_wallet_payment flags for multiple payment methods in a single query.
+    """
+    Get is_wallet_payment flags for multiple payment methods in a single query.
 
-	Args:
-		methods: List of mode_of_payment names (can be JSON string or list)
+    Args:
+            methods: List of mode_of_payment names (can be JSON string or list)
 
-	Returns:
-		Dict mapping mode_of_payment name to is_wallet_payment flag
-	"""
-	import json
+    Returns:
+            Dict mapping mode_of_payment name to is_wallet_payment flag
+    """
+    import json
 
-	if not methods:
-		return {}
+    if not methods:
+        return {}
 
-	# Parse JSON string if needed
-	if isinstance(methods, str):
-		try:
-			methods = json.loads(methods)
-		except json.JSONDecodeError:
-			return {}
+    # Parse JSON string if needed
+    if isinstance(methods, str):
+        try:
+            methods = json.loads(methods)
+        except json.JSONDecodeError:
+            return {}
 
-	if not isinstance(methods, list) or len(methods) == 0:
-		return {}
+    if not isinstance(methods, list) or len(methods) == 0:
+        return {}
 
-	from frappe.query_builder import DocType
+    from frappe.query_builder import DocType
 
-	ModeOfPayment = DocType("Mode of Payment")
+    ModeOfPayment = DocType("Mode of Payment")
 
-	query = (
-		frappe.qb.from_(ModeOfPayment)
-		.select(ModeOfPayment.name, ModeOfPayment.is_wallet_payment)
-		.where(ModeOfPayment.name.isin(methods))
-	)
+    query = (
+        frappe.qb.from_(ModeOfPayment)
+        .select(ModeOfPayment.name, ModeOfPayment.is_wallet_payment)
+        .where(ModeOfPayment.name.isin(methods))
+    )
 
-	results = query.run(as_dict=True)
+    results = query.run(as_dict=True)
 
-	# Return as dict for easy lookup
-	return {r["name"]: r["is_wallet_payment"] or 0 for r in results}
+    # Return as dict for easy lookup
+    return {r["name"]: r["is_wallet_payment"] or 0 for r in results}
 
 
 @frappe.whitelist()
 def get_sales_persons(pos_profile=None):
-	"""Get all active individual sales persons (not groups) for POS.
+    """Get all active individual sales persons (not groups) for POS.
 
-	Returns only the picker fields. Item / Item Group / Brand commission overrides
-	are resolved server-side when the invoice is saved
-	(``pos_next.pos_next.utils.sales_person_commission``), so they are not sent.
-	"""
-	if not pos_profile:
-		frappe.throw(_("POS Profile is required"))
+    Returns only the picker fields. Item / Item Group / Brand commission overrides
+    are resolved server-side when the invoice is saved
+    (``pos_next.pos_next.utils.sales_person_commission``), so they are not sent.
+    """
+    if not pos_profile:
+        frappe.throw(_("POS Profile is required"))
 
-	has_access = frappe.db.exists("POS Profile User", {"parent": pos_profile, "user": frappe.session.user})
-	if not has_access:
-		frappe.throw(_("You don't have access to this POS Profile"))
+    has_access = frappe.db.exists(
+        "POS Profile User", {"parent": pos_profile, "user": frappe.session.user}
+    )
+    if not has_access:
+        frappe.throw(_("You don't have access to this POS Profile"))
 
-	filters = {
-		"enabled": 1,
-		"is_group": 0,  # Only get individual sales persons, not group nodes
-	}
+    filters = {
+        "enabled": 1,
+        "is_group": 0,  # Only get individual sales persons, not group nodes
+    }
 
-	company = frappe.db.get_value("POS Profile", pos_profile, "company")
-	if frappe.db.has_column("Sales Person", "company") and company:
-		filters["company"] = company
+    company = frappe.db.get_value("POS Profile", pos_profile, "company")
+    if frappe.db.has_column("Sales Person", "company") and company:
+        filters["company"] = company
 
-	sales_persons = frappe.get_list(
-		"Sales Person",
-		filters=filters,
-		fields=["name", "sales_person_name", "commission_rate", "employee"],
-		order_by="sales_person_name",
-		limit_page_length=0,
-	)
+    sales_persons = frappe.get_list(
+        "Sales Person",
+        filters=filters,
+        fields=["name", "sales_person_name", "commission_rate", "employee"],
+        order_by="sales_person_name",
+        limit_page_length=0,
+    )
 
-	return sales_persons
+    return sales_persons
 
 
 @frappe.whitelist()
 def get_create_pos_profile(*args, **kwargs):
-	"""
-	Get selection data for creating POS Profile
+    """
+    Get selection data for creating POS Profile
 
-	Returns:
-		- warehouses: Available warehouses for user's company
-		- customers: Available customers
-		- currencies: Available currencies
-		- payments: Available payment methods (Mode of Payment)
-		- write_off_accounts: Available accounts for write-off
-		- write_off_cost_centers: Available cost centers
-		- applicable_for_users: Available users
-		- posa_cash_mode_of_payment: Cash payment methods
-		- item_groups: Available item groups
-		- customer_groups: Available customer groups
-		- brands: Available brands
-	"""
-	try:
-		user_company = check_user_company()
-		user_company = user_company.get("company")
-		if not user_company:
-			frappe.throw(_("User must have a company assigned"))
+    Returns:
+            - warehouses: Available warehouses for user's company
+            - customers: Available customers
+            - currencies: Available currencies
+            - payments: Available payment methods (Mode of Payment)
+            - write_off_accounts: Available accounts for write-off
+            - write_off_cost_centers: Available cost centers
+            - applicable_for_users: Available users
+            - posa_cash_mode_of_payment: Cash payment methods
+            - item_groups: Available item groups
+            - customer_groups: Available customer groups
+            - brands: Available brands
+    """
+    try:
+        user_company = check_user_company()
+        user_company = user_company.get("company")
+        if not user_company:
+            frappe.throw(_("User must have a company assigned"))
 
-		warehouses = frappe.get_list(
-			"Warehouse",
-			filters={"disabled": 0, "is_group": 0, "company": user_company},
-			fields=["name"],
-			order_by="name",
-		)
-		customers = frappe.get_list(
-			"Customer",
-			filters={"disabled": 0},
-		)
+        warehouses = frappe.get_list(
+            "Warehouse",
+            filters={"disabled": 0, "is_group": 0, "company": user_company},
+            fields=["name"],
+            order_by="name",
+        )
+        customers = frappe.get_list(
+            "Customer",
+            filters={"disabled": 0},
+        )
 
-		currencies = frappe.get_list(
-			"Currency",
-			filters={"enabled": 1},
-			fields=["name", "currency_name", "symbol"],
-		)
+        currencies = frappe.get_list(
+            "Currency",
+            filters={"enabled": 1},
+            fields=["name", "currency_name", "symbol"],
+        )
 
-		payments = frappe.get_list("Mode of Payment")
+        payments = frappe.get_list("Mode of Payment")
 
-		posa_cash_mode_of_payment = payments
+        posa_cash_mode_of_payment = payments
 
-		write_off_accounts = frappe.get_list(
-			"Account",
-			filters={"report_type": "Profit and Loss", "disabled": 0, "is_group": 0, "company": user_company},
-		)
+        write_off_accounts = frappe.get_list(
+            "Account",
+            filters={
+                "report_type": "Profit and Loss",
+                "disabled": 0,
+                "is_group": 0,
+                "company": user_company,
+            },
+        )
 
-		write_off_cost_centers = frappe.get_list(
-			"Cost Center",
-			filters={"is_group": 0, "disabled": 0, "company": user_company},
-		)
+        write_off_cost_centers = frappe.get_list(
+            "Cost Center",
+            filters={"is_group": 0, "disabled": 0, "company": user_company},
+        )
 
-		applicable_for_users = frappe.get_list(
-			"User",
-			filters={
-				"enabled": 1,
-			},
-			fields=["name", "full_name"],
-			order_by="full_name",
-		)
-		item_groups = frappe.get_list(
-			"Item Group",
-			filters={"is_group": 0},
-		)
+        applicable_for_users = frappe.get_list(
+            "User",
+            filters={
+                "enabled": 1,
+            },
+            fields=["name", "full_name"],
+            order_by="full_name",
+        )
+        item_groups = frappe.get_list(
+            "Item Group",
+            filters={"is_group": 0},
+        )
 
-		customer_groups = frappe.get_list(
-			"Customer Group",
-			filters={"is_group": 0},
-		)
-		brands = frappe.get_list(
-			"Brand",
-			order_by="name",
-		)
-		data = {
-			"warehouses": warehouses,
-			"customers": customers,
-			"currencies": currencies,
-			"payments": payments,
-			"write_off_accounts": write_off_accounts,
-			"write_off_cost_centers": write_off_cost_centers,
-			"applicable_for_users": applicable_for_users,
-			"posa_cash_mode_of_payment": posa_cash_mode_of_payment,
-			"item_groups": item_groups,
-			"customer_groups": customer_groups,
-			"brands": brands,
-			"apply_discount_on_options": [
-				{"value": "Grand Total", "label": "Grand Total"},
-				{"value": "Net Total", "label": "Net Total"},
-			],
-		}
-		return data
+        customer_groups = frappe.get_list(
+            "Customer Group",
+            filters={"is_group": 0},
+        )
+        brands = frappe.get_list(
+            "Brand",
+            order_by="name",
+        )
+        data = {
+            "warehouses": warehouses,
+            "customers": customers,
+            "currencies": currencies,
+            "payments": payments,
+            "write_off_accounts": write_off_accounts,
+            "write_off_cost_centers": write_off_cost_centers,
+            "applicable_for_users": applicable_for_users,
+            "posa_cash_mode_of_payment": posa_cash_mode_of_payment,
+            "item_groups": item_groups,
+            "customer_groups": customer_groups,
+            "brands": brands,
+            "apply_discount_on_options": [
+                {"value": "Grand Total", "label": "Grand Total"},
+                {"value": "Net Total", "label": "Net Total"},
+            ],
+        }
+        return data
 
-	except Exception as e:
-		frappe.throw(_("Error getting create POS profile: {0}").format(str(e)))
+    except Exception as e:
+        frappe.throw(_("Error getting create POS profile: {0}").format(str(e)))
 
 
 @frappe.whitelist()
 def create_pos_profile(*arg, **parameters):
-	"""
-	Create a new POS Profile
+    """
+    Create a new POS Profile
 
-	Required fields:
-		- __newname: POS Profile name
-		- currency: Currency code
-		- warehouse: Warehouse name
-		- payments: List of payment methods
-		- write_off_account: Account name for write-off
-		- write_off_cost_center: Cost center name
-		- write_off_limit: Write-off limit amount
+    Required fields:
+            - __newname: POS Profile name
+            - currency: Currency code
+            - warehouse: Warehouse name
+            - payments: List of payment methods
+            - write_off_account: Account name for write-off
+            - write_off_cost_center: Cost center name
+            - write_off_limit: Write-off limit amount
 
-	Optional fields:
-		- customer: Default customer
-		- applicable_for_users: List of users
-		- posa_cash_mode_of_payment: Cash payment method
-		- item_groups: List of item groups (filters)
-		- customer_groups: List of customer groups (filters)
-		- brands: List of brands (filters)
-		- apply_discount_on: Discount application method
-	"""
+    Optional fields:
+            - customer: Default customer
+            - applicable_for_users: List of users
+            - posa_cash_mode_of_payment: Cash payment method
+            - item_groups: List of item groups (filters)
+            - customer_groups: List of customer groups (filters)
+            - brands: List of brands (filters)
+            - apply_discount_on: Discount application method
+    """
 
-	# Extract list parameters
-	payments = parameters.pop("payments", [])
-	applicable_for_users = parameters.pop("applicable_for_users", [])
-	item_groups = parameters.pop("item_groups", [])
-	customer_groups = parameters.pop("customer_groups", [])
-	brands = parameters.pop("brands", [])
+    # Extract list parameters
+    payments = parameters.pop("payments", [])
+    applicable_for_users = parameters.pop("applicable_for_users", [])
+    item_groups = parameters.pop("item_groups", [])
+    customer_groups = parameters.pop("customer_groups", [])
+    brands = parameters.pop("brands", [])
 
-	# parse list parameters
-	payments = _parse_list_parameter(payments, "payments")
-	applicable_for_users = _parse_list_parameter(applicable_for_users, "applicable_for_users")
-	item_groups = _parse_list_parameter(item_groups, "item_groups")
-	customer_groups = _parse_list_parameter(customer_groups, "customer_groups")
-	brands = _parse_list_parameter(brands, "brands")
+    # parse list parameters
+    payments = _parse_list_parameter(payments, "payments")
+    applicable_for_users = _parse_list_parameter(
+        applicable_for_users, "applicable_for_users"
+    )
+    item_groups = _parse_list_parameter(item_groups, "item_groups")
+    customer_groups = _parse_list_parameter(customer_groups, "customer_groups")
+    brands = _parse_list_parameter(brands, "brands")
 
-	# Get user's company
-	user_company_data = check_user_company()
-	user_company = user_company_data.get("company")
+    # Get user's company
+    user_company_data = check_user_company()
+    user_company = user_company_data.get("company")
 
-	if not user_company:
-		frappe.throw(_("User must have a company assigned"))
+    if not user_company:
+        frappe.throw(_("User must have a company assigned"))
 
-	pos_profile = frappe.new_doc("POS Profile")
-	pos_profile.company = user_company
+    pos_profile = frappe.new_doc("POS Profile")
+    pos_profile.company = user_company
 
-	pos_profile.update(parameters)
+    pos_profile.update(parameters)
 
-	# Child tables
-	if not payments or len(payments) == 0:
-		frappe.throw(_("At least one payment method is required"))
+    # Child tables
+    if not payments or len(payments) == 0:
+        frappe.throw(_("At least one payment method is required"))
 
-	for payment in payments:
-		if isinstance(payment, dict):
-			pos_profile.append(
-				"payments",
-				{
-					"mode_of_payment": payment.get("mode_of_payment"),
-					"default": payment.get("default", 0),
-					"allow_in_returns": payment.get("allow_in_returns", 0),
-				},
-			)
-		elif isinstance(payment, str) and payment != "":
-			pos_profile.append("payments", {"mode_of_payment": payment})
+    for payment in payments:
+        if isinstance(payment, dict):
+            pos_profile.append(
+                "payments",
+                {
+                    "mode_of_payment": payment.get("mode_of_payment"),
+                    "default": payment.get("default", 0),
+                    "allow_in_returns": payment.get("allow_in_returns", 0),
+                },
+            )
+        elif isinstance(payment, str) and payment != "":
+            pos_profile.append("payments", {"mode_of_payment": payment})
 
-	if isinstance(applicable_for_users, list) and len(applicable_for_users) > 0:
-		for user in applicable_for_users:
-			if isinstance(user, dict):
-				pos_profile.append(
-					"applicable_for_users",
-					{
-						"user": user.get("user"),
-						"default": user.get("default", 0),
-					},
-				)
-			elif isinstance(user, str) and user != "":
-				pos_profile.append("applicable_for_users", {"user": user})
+    if isinstance(applicable_for_users, list) and len(applicable_for_users) > 0:
+        for user in applicable_for_users:
+            if isinstance(user, dict):
+                pos_profile.append(
+                    "applicable_for_users",
+                    {
+                        "user": user.get("user"),
+                        "default": user.get("default", 0),
+                    },
+                )
+            elif isinstance(user, str) and user != "":
+                pos_profile.append("applicable_for_users", {"user": user})
 
-	if isinstance(item_groups, list) and len(item_groups) > 0:
-		for item_group in item_groups:
-			item_group_name = item_group if isinstance(item_group, str) else item_group.get("item_group")
-			pos_profile.append("item_groups", {"item_group": item_group_name})
+    if isinstance(item_groups, list) and len(item_groups) > 0:
+        for item_group in item_groups:
+            item_group_name = (
+                item_group
+                if isinstance(item_group, str)
+                else item_group.get("item_group")
+            )
+            pos_profile.append("item_groups", {"item_group": item_group_name})
 
-	if isinstance(customer_groups, list) and len(customer_groups) > 0:
-		for customer_group in customer_groups:
-			customer_group_name = (
-				customer_group if isinstance(customer_group, str) else customer_group.get("customer_group")
-			)
-			pos_profile.append("customer_groups", {"customer_group": customer_group_name})
+    if isinstance(customer_groups, list) and len(customer_groups) > 0:
+        for customer_group in customer_groups:
+            customer_group_name = (
+                customer_group
+                if isinstance(customer_group, str)
+                else customer_group.get("customer_group")
+            )
+            pos_profile.append(
+                "customer_groups", {"customer_group": customer_group_name}
+            )
 
-	if isinstance(brands, list) and len(brands) > 0:
-		for brand in brands:
-			brand_name = brand if isinstance(brand, str) else brand.get("brand") or brand.get("name")
-			if brand_name:
-				pos_profile.append("custom_brands_table", {"brand": brand_name})
+    if isinstance(brands, list) and len(brands) > 0:
+        for brand in brands:
+            brand_name = (
+                brand
+                if isinstance(brand, str)
+                else brand.get("brand") or brand.get("name")
+            )
+            if brand_name:
+                pos_profile.append("custom_brands_table", {"brand": brand_name})
 
-	pos_profile.insert()
-	return pos_profile
+    pos_profile.insert()
+    return pos_profile
 
 
 @frappe.whitelist()
 def update_pos_profile(*args, **parameters):
-	"""
-	Update an existing POS Profile
+    """
+    Update an existing POS Profile
 
-	Args:
-		pos_profile: POS Profile name
-		parameters: Update parameters (all optional)
-	"""
-	# Extract child table parameters BEFORE prepare_query_parameters filters them
-	payments = parameters.pop("payments", None)
-	applicable_for_users = parameters.pop("applicable_for_users", None)
-	item_groups = parameters.pop("item_groups", None)
-	customer_groups = parameters.pop("customer_groups", None)
-	brands = parameters.pop("brands", None)
-	pos_profile_name = parameters.pop("pos_profile_name", None)
-	# parse list parameters
-	payments = _parse_list_parameter(payments, "payments")
-	applicable_for_users = _parse_list_parameter(applicable_for_users, "applicable_for_users")
-	item_groups = _parse_list_parameter(item_groups, "item_groups")
-	customer_groups = _parse_list_parameter(customer_groups, "customer_groups")
-	brands = _parse_list_parameter(brands, "brands")
+    Args:
+            pos_profile: POS Profile name
+            parameters: Update parameters (all optional)
+    """
+    # Extract child table parameters BEFORE prepare_query_parameters filters them
+    payments = parameters.pop("payments", None)
+    applicable_for_users = parameters.pop("applicable_for_users", None)
+    item_groups = parameters.pop("item_groups", None)
+    customer_groups = parameters.pop("customer_groups", None)
+    brands = parameters.pop("brands", None)
+    pos_profile_name = parameters.pop("pos_profile_name", None)
+    # parse list parameters
+    payments = _parse_list_parameter(payments, "payments")
+    applicable_for_users = _parse_list_parameter(
+        applicable_for_users, "applicable_for_users"
+    )
+    item_groups = _parse_list_parameter(item_groups, "item_groups")
+    customer_groups = _parse_list_parameter(customer_groups, "customer_groups")
+    brands = _parse_list_parameter(brands, "brands")
 
-	pos_profile = frappe.get_doc("POS Profile", pos_profile_name)
+    pos_profile = frappe.get_doc("POS Profile", pos_profile_name)
 
-	# Update main fields
-	if parameters:
-		pos_profile.update(parameters)
+    # Update main fields
+    if parameters:
+        pos_profile.update(parameters)
 
-	if payments is not None:
-		pos_profile.payments = []
-		for payment in payments:
-			if isinstance(payment, dict):
-				mode_of_payment = payment.get("mode_of_payment")
-				if mode_of_payment:
-					pos_profile.append(
-						"payments",
-						{
-							"mode_of_payment": mode_of_payment,
-							"default": payment.get("default", 0),
-							"allow_in_returns": payment.get("allow_in_returns", 0),
-						},
-					)
-			elif isinstance(payment, str) and payment:
-				pos_profile.append("payments", {"mode_of_payment": payment})
+    if payments is not None:
+        pos_profile.payments = []
+        for payment in payments:
+            if isinstance(payment, dict):
+                mode_of_payment = payment.get("mode_of_payment")
+                if mode_of_payment:
+                    pos_profile.append(
+                        "payments",
+                        {
+                            "mode_of_payment": mode_of_payment,
+                            "default": payment.get("default", 0),
+                            "allow_in_returns": payment.get("allow_in_returns", 0),
+                        },
+                    )
+            elif isinstance(payment, str) and payment:
+                pos_profile.append("payments", {"mode_of_payment": payment})
 
-	if applicable_for_users is not None:
-		pos_profile.applicable_for_users = []
-		for user in applicable_for_users:
-			if isinstance(user, dict):
-				user_name = user.get("user") or user.get("name")
-				if user_name:
-					pos_profile.append(
-						"applicable_for_users", {"user": user_name, "default": user.get("default", 0)}
-					)
-			elif isinstance(user, str):
-				pos_profile.append("applicable_for_users", {"user": user, "default": 0})
+    if applicable_for_users is not None:
+        pos_profile.applicable_for_users = []
+        for user in applicable_for_users:
+            if isinstance(user, dict):
+                user_name = user.get("user") or user.get("name")
+                if user_name:
+                    pos_profile.append(
+                        "applicable_for_users",
+                        {"user": user_name, "default": user.get("default", 0)},
+                    )
+            elif isinstance(user, str):
+                pos_profile.append("applicable_for_users", {"user": user, "default": 0})
 
-	if item_groups is not None:
-		pos_profile.item_groups = []
-		for item_group in item_groups:
-			item_group_name = (
-				item_group
-				if isinstance(item_group, str)
-				else item_group.get("item_group") or item_group.get("name")
-			)
-			if item_group_name:
-				pos_profile.append("item_groups", {"item_group": item_group_name})
+    if item_groups is not None:
+        pos_profile.item_groups = []
+        for item_group in item_groups:
+            item_group_name = (
+                item_group
+                if isinstance(item_group, str)
+                else item_group.get("item_group") or item_group.get("name")
+            )
+            if item_group_name:
+                pos_profile.append("item_groups", {"item_group": item_group_name})
 
-	if customer_groups is not None:
-		pos_profile.customer_groups = []
-		for customer_group in customer_groups:
-			customer_group_name = (
-				customer_group
-				if isinstance(customer_group, str)
-				else customer_group.get("customer_group") or customer_group.get("name")
-			)
-			if customer_group_name:
-				pos_profile.append("customer_groups", {"customer_group": customer_group_name})
+    if customer_groups is not None:
+        pos_profile.customer_groups = []
+        for customer_group in customer_groups:
+            customer_group_name = (
+                customer_group
+                if isinstance(customer_group, str)
+                else customer_group.get("customer_group") or customer_group.get("name")
+            )
+            if customer_group_name:
+                pos_profile.append(
+                    "customer_groups", {"customer_group": customer_group_name}
+                )
 
-	if brands is not None:
-		pos_profile.custom_brands_table = []
-		for brand in brands:
-			brand_name = brand if isinstance(brand, str) else brand.get("brand") or brand.get("name")
-			if brand_name:
-				pos_profile.append("custom_brands_table", {"brand": brand_name})
+    if brands is not None:
+        pos_profile.custom_brands_table = []
+        for brand in brands:
+            brand_name = (
+                brand
+                if isinstance(brand, str)
+                else brand.get("brand") or brand.get("name")
+            )
+            if brand_name:
+                pos_profile.append("custom_brands_table", {"brand": brand_name})
 
-	pos_profile.save()
+    pos_profile.save()
 
-	# Invalidate cached POS filters so changes are reflected immediately in POS UI
-	try:
-		cache = frappe.cache()
-		# Brands cache (used by pos_next.api.items.get_brands)
-		cache.delete_value(f"pos_brands:{pos_profile.name}")
-		# Item groups cache (used by pos_next.api.items.get_item_groups)
-		cache.delete_value(f"pos_item_groups:{pos_profile.name}")
-	except Exception:
-		# Cache invalidation issues should not block updating the POS Profile
-		frappe.log_error(frappe.get_traceback(), "POS Profile Cache Invalidation Error")
+    # Invalidate cached POS filters so changes are reflected immediately in POS UI
+    try:
+        cache = frappe.cache()
+        # Brands cache (used by pos_next.api.items.get_brands)
+        cache.delete_value(f"pos_brands:{pos_profile.name}")
+        # Item groups cache (used by pos_next.api.items.get_item_groups)
+        cache.delete_value(f"pos_item_groups:{pos_profile.name}")
+    except Exception:
+        # Cache invalidation issues should not block updating the POS Profile
+        frappe.log_error(frappe.get_traceback(), "POS Profile Cache Invalidation Error")
 
-	return pos_profile
+    return pos_profile
 
 
 @frappe.whitelist()
 def delete_pos_profile(pos_profile):
-	"""
-	Delete a POS Profile
+    """
+    Delete a POS Profile
 
-	Args:
-		pos_profile: POS Profile name
-	"""
-	pos_profile = frappe.get_doc("POS Profile", pos_profile)
-	pos_profile.delete()
+    Args:
+            pos_profile: POS Profile name
+    """
+    pos_profile = frappe.get_doc("POS Profile", pos_profile)
+    pos_profile.delete()

@@ -73,6 +73,8 @@ export {
 	cacheCustomersFromServer,
 	cachePaymentMethodsFromServer,
 	getCachedPaymentMethods,
+	cachePosCurrenciesFromServer,
+	getCachedPosCurrencies,
 	cacheSalesPersonsFromServer,
 	getCachedSalesPersons,
 	searchCachedItems,

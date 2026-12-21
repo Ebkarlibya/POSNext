@@ -18,6 +18,7 @@ import { useToast } from "@/composables/useToast";
 import {
 	cacheCustomersFromServer,
 	cachePaymentMethodsFromServer,
+	cachePosCurrenciesFromServer,
 	cacheSalesPersonsFromServer,
 	syncOfflineInvoices,
 	syncOfflineExpenses,
@@ -109,7 +110,7 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 
 	/** Combined pending invoices + expenses for header badge */
 	const totalPendingCount = computed(
-		() => pendingInvoicesCount.value + pendingExpensesCount.value
+		() => pendingInvoicesCount.value + pendingExpensesCount.value,
 	);
 
 	const hasPendingExpenses = computed(() => pendingExpensesCount.value > 0);
@@ -366,7 +367,7 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 			log.info("Loading payment methods for offline use");
 			try {
 				const paymentMethodsData = await cachePaymentMethodsFromServer(
-					currentProfile.name
+					currentProfile.name,
 				);
 
 				if (paymentMethodsData.payment_methods?.length > 0) {
@@ -374,7 +375,7 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 						(method) => ({
 							...method,
 							pos_profile: currentProfile.name,
-						})
+						}),
 					);
 					await offlineWorker.cachePaymentMethods(methodsWithProfile);
 					log.success(`Cached ${methodsWithProfile.length} payment methods`);
@@ -382,6 +383,17 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 			} catch (error) {
 				log.error("Failed to load payment methods", error);
 				// Continue with other data loading
+			}
+
+			// Cache today's POS currencies and daily exchange rates for offline use
+			try {
+				const currenciesPayload = await cachePosCurrenciesFromServer(currentProfile.name);
+				if (currenciesPayload?.currencies?.length > 0) {
+					await offlineWorker.cachePosCurrencies(currentProfile.name, currenciesPayload);
+					log.success(`Cached ${currenciesPayload.currencies.length} POS currencies`);
+				}
+			} catch (error) {
+				log.error("Failed to load POS currencies", error);
 			}
 
 			// Cache sales persons for offline use
@@ -407,19 +419,19 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 						{
 							pos_profile: currentProfile.name,
 							pos_opening_shift: posOpeningShift,
-						}
+						},
 					);
 					if (expenseDialogData) {
 						const ok = await cacheExpenseDialogData(
 							currentProfile.name,
 							posOpeningShift,
-							JSON.parse(JSON.stringify(expenseDialogData))
+							JSON.parse(JSON.stringify(expenseDialogData)),
 						);
 						if (ok) {
 							log.success(
 								`Cached expense dialog data (${
 									expenseDialogData.expense_accounts?.length || 0
-								} accounts)`
+								} accounts)`,
 							);
 						} else {
 							log.warn("Expense dialog cache write failed");
@@ -471,21 +483,21 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 					invoices?.length > 0
 						? cacheInvoiceHistory(invoices, currentProfile.name).then(() =>
 								log.success(
-									`Cached ${invoices.length} invoices for offline viewing`
-								)
-						  )
+									`Cached ${invoices.length} invoices for offline viewing`,
+								),
+							)
 						: Promise.resolve(),
 					unpaidInvoices?.length > 0
 						? cacheUnpaidInvoices(unpaidInvoices, currentProfile.name).then(() =>
 								log.success(
-									`Cached ${unpaidInvoices.length} unpaid invoices for offline viewing`
-								)
-						  )
+									`Cached ${unpaidInvoices.length} unpaid invoices for offline viewing`,
+								),
+							)
 						: Promise.resolve(),
 					unpaidSummary
 						? cacheUnpaidSummary(unpaidSummary, currentProfile.name).then(() =>
-								log.debug("Cached unpaid invoice summary")
-						  )
+								log.debug("Cached unpaid invoice summary"),
+							)
 						: Promise.resolve(),
 				]);
 			} catch (error) {

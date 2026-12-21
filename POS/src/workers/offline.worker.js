@@ -143,13 +143,13 @@ async function initDB() {
 						log.error("Circuit breaker opened - DB permanently unavailable");
 					}
 					throw new Error(
-						`DB init failed after ${attempt} attempts: ${lastError.message}`
+						`DB init failed after ${attempt} attempts: ${lastError.message}`,
 					);
 				}
 
 				// Exponential backoff before retry
 				await new Promise((resolve) =>
-					setTimeout(resolve, CONFIG.RETRY_DELAY_MS * Math.pow(2, attempt - 1))
+					setTimeout(resolve, CONFIG.RETRY_DELAY_MS * Math.pow(2, attempt - 1)),
 				);
 			}
 		}
@@ -672,7 +672,7 @@ async function searchCachedItemsByGroup(itemGroups = [], limit = 50, offset = 0)
 		const duration = Math.round(performance.now() - startTime);
 		recordMetric("searchCachedItemsByGroup", duration, false);
 		log.debug(
-			`Group search: ${paginated.length} items from ${itemGroups.length} groups in ${duration}ms`
+			`Group search: ${paginated.length} items from ${itemGroups.length} groups in ${duration}ms`,
 		);
 
 		cacheQueryResult(cacheKey, paginated);
@@ -1117,7 +1117,7 @@ async function removeItemsByGroups(itemGroups) {
 			`Removed ${totalRemoved} items, ${totalPricesRemoved} prices in ${duration}ms`,
 			{
 				groups: itemGroups.length,
-			}
+			},
 		);
 
 		return {
@@ -1176,6 +1176,33 @@ async function getCachedPaymentMethods(posProfile) {
 	} catch (error) {
 		log.error("Error getting cached payment methods", error);
 		return [];
+	}
+}
+
+async function cachePosCurrencies(posProfile, currenciesPayload) {
+	try {
+		if (!posProfile || !currenciesPayload) return { success: false };
+		const db = await initDB();
+		await db.table("settings").put({
+			key: `pos_currencies:${posProfile}`,
+			value: currenciesPayload,
+		});
+		return { success: true };
+	} catch (error) {
+		log.error("Error caching POS currencies", error);
+		throw error;
+	}
+}
+
+async function getCachedPosCurrencies(posProfile) {
+	try {
+		if (!posProfile) return null;
+		const db = await initDB();
+		const entry = await db.table("settings").get(`pos_currencies:${posProfile}`);
+		return entry?.value || null;
+	} catch (error) {
+		log.error("Error getting cached POS currencies", error);
+		return null;
 	}
 }
 
@@ -1564,7 +1591,7 @@ async function performStockSync() {
 			const duration = lastStockSyncTime - startTime;
 
 			log.success(
-				`Stock sync completed: ${result.updated}/${stockUpdates.length} items updated in ${duration}ms`
+				`Stock sync completed: ${result.updated}/${stockUpdates.length} items updated in ${duration}ms`,
 			);
 
 			// Notify main thread about successful sync
@@ -1725,7 +1752,7 @@ self.onmessage = async (event) => {
 				result = await searchCachedItems(
 					payload.searchTerm,
 					payload.limit,
-					payload.offset || 0
+					payload.offset || 0,
 				);
 				break;
 
@@ -1733,7 +1760,7 @@ self.onmessage = async (event) => {
 				result = await searchCachedItemsByGroup(
 					payload.itemGroups,
 					payload.limit,
-					payload.offset || 0
+					payload.offset || 0,
 				);
 				break;
 
@@ -1756,7 +1783,7 @@ self.onmessage = async (event) => {
 				result = await searchCachedItemsByBrand(
 					payload.brand,
 					payload.limit,
-					payload.offset || 0
+					payload.offset || 0,
 				);
 				break;
 
@@ -1786,6 +1813,14 @@ self.onmessage = async (event) => {
 
 			case "GET_PAYMENT_METHODS":
 				result = await getCachedPaymentMethods(payload.posProfile);
+				break;
+
+			case "CACHE_POS_CURRENCIES":
+				result = await cachePosCurrencies(payload.posProfile, payload.currenciesPayload);
+				break;
+
+			case "GET_POS_CURRENCIES":
+				result = await getCachedPosCurrencies(payload.posProfile);
 				break;
 
 			case "CACHE_SALES_PERSONS":

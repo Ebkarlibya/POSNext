@@ -203,7 +203,7 @@ export function useInvoice() {
 	const subtotal = computed(() => roundCurrency(_cachedSubtotal.value));
 	const totalTax = computed(() => roundCurrency(_cachedTotalTax.value));
 	const totalDiscount = computed(() =>
-		roundCurrency(_cachedTotalDiscount.value + (additionalDiscount.value || 0))
+		roundCurrency(_cachedTotalDiscount.value + (additionalDiscount.value || 0)),
 	);
 	const grandTotal = computed(() => {
 		const discount = _cachedTotalDiscount.value + (additionalDiscount.value || 0);
@@ -234,7 +234,7 @@ export function useInvoice() {
 	function addItem(item, quantity = 1) {
 		const itemUom = item.uom || item.stock_uom;
 		const existingItem = invoiceItems.value.find(
-			(i) => !i.is_free_item && i.item_code === item.item_code && i.uom === itemUom
+			(i) => !i.is_free_item && i.item_code === item.item_code && i.uom === itemUom,
 		);
 
 		if (existingItem) {
@@ -243,7 +243,7 @@ export function useInvoice() {
 			// IMPORTANT: Calculate oldAmount using same rounding as cache to ensure consistency
 			const oldPriceListRate = existingItem.price_list_rate || existingItem.rate;
 			const oldAmount = roundCurrency(
-				existingItem.quantity * roundCurrency(oldPriceListRate)
+				existingItem.quantity * roundCurrency(oldPriceListRate),
 			);
 			const oldTax = existingItem.tax_amount || 0;
 			const oldDiscount = existingItem.discount_amount || 0;
@@ -319,7 +319,7 @@ export function useInvoice() {
 			// Use rounded price_list_rate for subtotal to match ERPNext
 			const priceListRate = newItem.price_list_rate || newItem.rate;
 			_cachedSubtotal.value += roundCurrency(
-				newItem.quantity * roundCurrency(priceListRate)
+				newItem.quantity * roundCurrency(priceListRate),
 			);
 			_cachedTotalTax.value += newItem.tax_amount || 0;
 			_cachedTotalDiscount.value += newItem.discount_amount || 0;
@@ -337,7 +337,7 @@ export function useInvoice() {
 		let itemToRemove;
 		if (uom) {
 			itemToRemove = invoiceItems.value.find(
-				(i) => i.item_code === itemCode && i.uom === uom
+				(i) => i.item_code === itemCode && i.uom === uom,
 			);
 		} else {
 			itemToRemove = invoiceItems.value.find((i) => i.item_code === itemCode);
@@ -351,7 +351,7 @@ export function useInvoice() {
 				? itemToRemove.rate
 				: itemToRemove.price_list_rate || itemToRemove.rate;
 			_cachedSubtotal.value -= roundCurrency(
-				itemToRemove.quantity * roundCurrency(effectiveRate)
+				itemToRemove.quantity * roundCurrency(effectiveRate),
 			);
 			_cachedTotalTax.value -= itemToRemove.tax_amount || 0;
 			_cachedTotalDiscount.value -= itemToRemove.discount_amount || 0;
@@ -364,7 +364,7 @@ export function useInvoice() {
 
 		if (uom) {
 			invoiceItems.value = invoiceItems.value.filter(
-				(i) => !(i.item_code === itemCode && i.uom === uom)
+				(i) => !(i.item_code === itemCode && i.uom === uom),
 			);
 		} else {
 			invoiceItems.value = invoiceItems.value.filter((i) => i.item_code !== itemCode);
@@ -383,7 +383,7 @@ export function useInvoice() {
 		let item;
 		if (uom) {
 			item = invoiceItems.value.find(
-				(i) => i.item_code === itemCode && i.uom === uom && !i.is_free_item
+				(i) => i.item_code === itemCode && i.uom === uom && !i.is_free_item,
 			);
 		} else {
 			item = invoiceItems.value.find((i) => i.item_code === itemCode && !i.is_free_item);
@@ -805,8 +805,8 @@ export function useInvoice() {
 			posnext_coupon_discount: isAppliedCouponLine(item)
 				? Math.max(
 						roundCurrency((item.discount_amount || 0) - preCouponLineDiscount(item)),
-						0
-				  )
+						0,
+					)
 				: 0,
 			sales_person: item.sales_person || null,
 		});
@@ -821,7 +821,7 @@ export function useInvoice() {
 					(i) =>
 						i.is_free_item &&
 						i.item_code === item.item_code &&
-						(i.uom || i.stock_uom) === u
+						(i.uom || i.stock_uom) === u,
 				);
 				if (!hasDedicatedFree) {
 					out.push({
@@ -853,11 +853,23 @@ export function useInvoice() {
 
 	function addPayment(payment) {
 		const amount = Number.parseFloat(payment.amount) || 0;
-		payments.value.push({
+		const entry = {
 			mode_of_payment: payment.mode_of_payment,
 			amount: amount,
 			type: payment.type,
-		});
+		};
+		if (
+			payment.custom_exchange_rate !== undefined ||
+			payment.custom_amount_in_payment_currency !== undefined
+		) {
+			entry.custom_exchange_rate = Number(payment.custom_exchange_rate) || 1;
+			entry.custom_amount_in_payment_currency =
+				Number.parseFloat(payment.custom_amount_in_payment_currency) || amount;
+		}
+		if (payment.account_currency) {
+			entry.account_currency = payment.account_currency;
+		}
+		payments.value.push(entry);
 		// Update cache incrementally
 		_cachedTotalPaid.value += amount;
 	}
@@ -886,11 +898,22 @@ export function useInvoice() {
 	function serializeInvoicePayments(rawPayments) {
 		return rawPayments
 			.filter((payment) => !payment?.is_customer_credit)
-			.map((payment) => ({
-				mode_of_payment: payment.mode_of_payment,
-				amount: payment.amount,
-				type: payment.type,
-			}));
+			.map((payment) => {
+				const serialized = {
+					mode_of_payment: payment.mode_of_payment,
+					amount: payment.amount,
+					type: payment.type,
+				};
+				if (
+					payment.custom_exchange_rate !== undefined ||
+					payment.custom_amount_in_payment_currency !== undefined
+				) {
+					serialized.custom_exchange_rate = Number(payment.custom_exchange_rate) || 1;
+					serialized.custom_amount_in_payment_currency =
+						payment.custom_amount_in_payment_currency ?? payment.amount;
+				}
+				return serialized;
+			});
 	}
 
 	function buildCustomerCreditPayload(rawPayments) {
@@ -916,7 +939,7 @@ export function useInvoice() {
 		}
 
 		const redeemedCustomerCredit = roundCurrency(
-			creditPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
+			creditPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0),
 		);
 
 		let remainingCreditToAllocate = redeemedCustomerCredit;
@@ -926,7 +949,7 @@ export function useInvoice() {
 			if (remainingCreditToAllocate <= 0) break;
 
 			const availableCredit = roundCurrency(
-				Number(credit.available_credit ?? credit.total_credit ?? 0)
+				Number(credit.available_credit ?? credit.total_credit ?? 0),
 			);
 			if (availableCredit <= 0) continue;
 
@@ -1000,10 +1023,10 @@ export function useInvoice() {
 		}
 		const error = new Error(
 			`Invoice ${existing.name} (total ${formatCurrency(
-				existingTotal
+				existingTotal,
 			)}) was already created from an earlier attempt of this sale, but the cart now totals ${formatCurrency(
-				cartTotal
-			)}. Check Invoice History. If that invoice is correct, clear the cart. If it is not, cancel it there and press pay again.`
+				cartTotal,
+			)}. Check Invoice History. If that invoice is correct, clear the cart. If it is not, cancel it there and press pay again.`,
 		);
 		error.duplicateMismatch = true;
 		error.existingInvoice = existing.name;
@@ -1015,7 +1038,7 @@ export function useInvoice() {
 		deliveryDate = null,
 		writeOffAmount = 0,
 		isCreditSale = false,
-		receivableAccount = null
+		receivableAccount = null,
 	) {
 		/**
 		 * Two-step submission process with mutex protection:
@@ -1094,7 +1117,7 @@ export function useInvoice() {
 								? rawSalesTeam.map((member) => ({
 										sales_person: member.sales_person,
 										allocated_percentage: member.allocated_percentage || 0,
-								  }))
+									}))
 								: [],
 					};
 
@@ -1109,7 +1132,7 @@ export function useInvoice() {
 					// Same payload => same key, so a retry after a client timeout is
 					// de-duplicated by the server instead of creating a second invoice.
 					submitData.client_request_id = submitRequests.idFor(
-						checkoutKeyPayload(invoiceData, submitData)
+						checkoutKeyPayload(invoiceData, submitData),
 					);
 					attempt.key = submitData.client_request_id;
 					// Not part of the fingerprint above: it is derived from it. The server uses it to
@@ -1142,7 +1165,7 @@ export function useInvoice() {
 					const createDraft = async () => {
 						const draftInvoice = await retryOnDeadlock(
 							() => updateInvoiceResource.submit({ data: invoiceData }),
-							{ onRetry: logDeadlockRetry }
+							{ onRetry: logDeadlockRetry },
 						);
 
 						const draft =
@@ -1153,7 +1176,7 @@ export function useInvoice() {
 								: draftInvoice;
 						if (!draft || !draft.name) {
 							throw new Error(
-								"Failed to create draft invoice - no invoice name returned"
+								"Failed to create draft invoice - no invoice name returned",
 							);
 						}
 
@@ -1169,7 +1192,7 @@ export function useInvoice() {
 									invoice: { doctype: targetDoctype, name: draft.name },
 									data: submitData,
 								}),
-							{ onRetry: logDeadlockRetry }
+							{ onRetry: logDeadlockRetry },
 						);
 
 					let invoiceDoc = submitRequests.draft();
@@ -1205,7 +1228,7 @@ export function useInvoice() {
 
 							// Create a detailed error object
 							const detailedError = new Error(
-								resourceError.message || "Invoice submission failed"
+								resourceError.message || "Invoice submission failed",
 							);
 							detailedError.exc_type = resourceError.exc_type;
 							detailedError._server_messages = resourceError._server_messages;
@@ -1308,7 +1331,7 @@ export function useInvoice() {
 								call("pos_next.api.invoices.check_offline_invoice_synced", {
 									offline_id: id,
 								}),
-					  });
+						});
 				if (recovered) {
 					checkoutAttempts.settle(requestId);
 					const mismatch = mismatchWithExistingSale(recovered);

@@ -75,6 +75,12 @@
 							<div class="text-xl md:text-2xl font-bold text-indigo-600">
 								{{ formatCurrency(invoiceData.grand_total) }}
 							</div>
+							<div
+								v-if="isForeignInvoice"
+								class="text-xs font-medium text-gray-500 mt-0.5"
+							>
+								({{ formatBaseCurrency(invoiceData.base_grand_total) }})
+							</div>
 						</div>
 					</div>
 				</div>
@@ -352,8 +358,31 @@
 								class="flex justify-between items-center p-3 bg-green-50 border border-green-200 rounded-lg"
 							>
 								<div class="text-start">
-									<div class="text-sm font-medium text-gray-900">
-										{{ payment.mode_of_payment }}
+									<div class="text-sm font-medium text-gray-900 flex items-center gap-1.5 flex-wrap">
+										<span>{{ payment.mode_of_payment }}</span>
+										<span
+											v-if="isForeignPayment(payment)"
+											class="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-100 text-indigo-700"
+										>
+											{{ getPaymentCurrency(payment) }}
+										</span>
+									</div>
+									<div
+										v-if="isForeignPayment(payment)"
+										dir="ltr"
+										class="text-xs font-medium text-indigo-700 mt-0.5 text-start"
+									>
+										{{
+											formatCurrencyIn(
+												payment.custom_amount_in_payment_currency,
+												getPaymentCurrency(payment)
+											)
+										}}
+										<span class="text-gray-500">
+											(1 {{ getPaymentCurrency(payment) }} =
+											{{ formatExchangeRate(payment.custom_exchange_rate) }}
+											{{ invoiceCurrency }})
+										</span>
 									</div>
 									<div v-if="payment.account" class="text-xs text-gray-500">
 										{{ payment.account }}
@@ -518,8 +547,47 @@ const props = defineProps({
 	},
 });
 
+const invoiceCurrency = computed(() => invoiceData.value?.currency || props.currency);
+
+const isForeignInvoice = computed(() => {
+	const invCurr = invoiceData.value?.currency;
+	return Boolean(
+		invCurr &&
+			props.currency &&
+			invCurr !== props.currency &&
+			Number(invoiceData.value?.base_grand_total || 0) !== 0
+	);
+});
+
 function formatCurrency(amount) {
+	return formatCurrencyUtil(Number.parseFloat(amount || 0), invoiceCurrency.value);
+}
+
+function formatBaseCurrency(amount) {
 	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+}
+
+function formatCurrencyIn(amount, currencyCode) {
+	return formatCurrencyUtil(Number.parseFloat(amount || 0), currencyCode || invoiceCurrency.value);
+}
+
+function getPaymentCurrency(payment) {
+	return payment?.account_currency || payment?.custom_payment_currency || invoiceCurrency.value;
+}
+
+function isForeignPayment(payment) {
+	const payCurr = getPaymentCurrency(payment);
+	return Boolean(
+		(payCurr && payCurr !== invoiceCurrency.value) ||
+			Number(payment?.custom_exchange_rate || 1) !== 1
+	);
+}
+
+function formatExchangeRate(rate) {
+	const num = Number(rate) || 0;
+	if (!num) return "1";
+	const fixed = num.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+	return fixed.includes(".") && fixed.split(".")[1].length < 2 ? num.toFixed(2) : fixed;
 }
 
 const emit = defineEmits(["update:modelValue", "print-invoice"]);

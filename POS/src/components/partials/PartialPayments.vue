@@ -440,6 +440,10 @@ function selectInvoice(invoice) {
 }
 
 async function handlePaymentCompleted(paymentData) {
+	console.log(
+		"[DEBUG] Payment payload:",
+		JSON.stringify(paymentData, null, 2)
+	);
 	console.log("[PartialPayments] Payment completed:", {
 		selectedInvoice: selectedInvoice.value?.name,
 		paymentData: paymentData,

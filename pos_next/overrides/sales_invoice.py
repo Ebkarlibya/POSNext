@@ -115,6 +115,7 @@ class CustomSalesInvoice(SalesInvoice):
         # debit_to (set in validate) and the payment accounts are both final now: check what will be posted
         if cint(self.is_pos):
             self._validate_pos_payment_accounts()
+            self._apply_change_account_setting()
 
     def calculate_contribution(self):
         """Use per-line Item Group commission rates when item-level SP is in play."""
@@ -406,6 +407,7 @@ class CustomSalesInvoice(SalesInvoice):
         either company currency or invoice transaction currency.
         """
         if cint(self.is_pos):
+            self._apply_change_account_setting()
             skip_change_gl_entries = not _get_post_change_gl_entries_setting()
             base_change = (
                 flt(self.base_change_amount)
@@ -517,6 +519,79 @@ class CustomSalesInvoice(SalesInvoice):
                     gl_entries.extend(self.get_gle_for_change_amount())
                 else:
                     self.make_gle_for_change_amount(gl_entries)
+
+    def _apply_change_account_setting(self):
+        """Set ``account_for_change_amount`` from the payment row's Mode of Payment account
+        when POS Settings ``change_account_source`` is ``"Mode of Payment"``.
+
+        Leaves ERPNext's default account (POS Profile / Company) untouched when set to
+        ``"Default"`` or unset.
+        """
+        if (
+            not cint(self.is_pos)
+            or cint(self.is_return)
+            or not self.get("pos_profile")
+            or not self.get("payments")
+        ):
+            return
+
+        source = (
+            frappe.db.get_value(
+                "POS Settings",
+                {"pos_profile": self.pos_profile},
+                "change_account_source",
+            )
+            or "Default"
+        )
+        if source != "Mode of Payment":
+            return
+
+        change_account = self._resolve_change_account_from_payments()
+        if change_account:
+            self.account_for_change_amount = change_account
+
+    def _resolve_change_account_from_payments(self) -> str | None:
+        """Pick the Mode of Payment account to return change from."""
+        base_change = (
+            flt(self.base_change_amount)
+            if hasattr(self, "base_change_amount")
+            else flt(self.change_amount) * flt(self.conversion_rate or 1)
+        )
+        invoice_currency = self._resolve_pos_invoice_currency()
+        company_currency = self.get("company_currency") or frappe.get_cached_value(
+            "Company", self.company, "default_currency"
+        )
+
+        candidates = []
+        for payment in self.payments:
+            if flt(payment.amount) <= 0:
+                continue
+            account, acct_currency = self._resolve_payment_mode_account_and_currency(
+                payment, invoice_currency
+            )
+            if not account:
+                continue
+            candidates.append(
+                (
+                    account,
+                    acct_currency,
+                    flt(payment.get("base_amount") or payment.amount),
+                )
+            )
+
+        if not candidates:
+            return None
+
+        # Prefer a payment row in invoice/company currency that covers the change amount
+        for account, acct_currency, base_amt in candidates:
+            if acct_currency in (invoice_currency, company_currency) and (
+                not base_change or base_amt >= base_change
+            ):
+                return account
+
+        # Fallback: the payment row with the largest base amount
+        candidates.sort(key=lambda row: row[2], reverse=True)
+        return candidates[0][0]
 
     def _validate_pos_payment_accounts(self):
         """Payment modes must not post to the same account as debit_to."""

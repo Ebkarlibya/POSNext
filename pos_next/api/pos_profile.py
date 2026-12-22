@@ -156,26 +156,28 @@ def get_payment_methods(pos_profile):
 
         payment_methods = query.run(as_dict=True)
 
-        # Batch-resolve today's strict daily exchange rate for every payment method's account currency
+        # Batch-resolve the latest Currency Exchange rate for every payment method's account currency
         method_currencies = [
             (m.get("account_currency") or base_currency).strip()
             for m in payment_methods
         ]
-        rates_map = get_daily_rates_map(
+        rates_info_map = get_latest_rates_info_map(
             base_currency, method_currencies, posting_date=today_str
         )
 
         for m in payment_methods:
             acct_curr = (m.get("account_currency") or "").strip() or base_currency
             is_foreign = acct_curr != base_currency
-            rate = 1.0 if not is_foreign else rates_map.get(acct_curr)
+            info = rates_info_map.get(acct_curr) or {}
+            rate = 1.0 if not is_foreign else info.get("rate")
             has_rate = True if not is_foreign else bool(rate and flt(rate) > 0)
             m["account_currency"] = acct_curr
             m["base_currency"] = base_currency
             m["is_foreign_currency"] = is_foreign
             m["exchange_rate"] = flt(rate) if has_rate else None
             m["has_today_rate"] = has_rate
-            m["rate_date"] = today_str
+            m["rate_date"] = today_str if not is_foreign else info.get("date")
+            m["rate_modified"] = None if not is_foreign else info.get("modified")
 
         return payment_methods
     except Exception as e:
@@ -183,14 +185,12 @@ def get_payment_methods(pos_profile):
         frappe.throw(_("Error fetching payment methods: {0}").format(str(e)))
 
 
-def get_daily_rates_map(
+def get_latest_rates_info_map(
     target_currency: str, currencies: list[str], posting_date=None
-) -> dict[str, float | None]:
-    """Resolve strict same-day exchange rates from each currency in ``currencies`` to ``target_currency``.
-
-    Only ``Currency Exchange`` records whose ``date`` equals ``posting_date`` (defaults to today) are
-    accepted. Stale rates from earlier dates are intentionally ignored so POS foreign-currency tenders
-    always use an explicitly registered daily rate.
+) -> dict[str, dict]:
+    """Resolve the latest ``Currency Exchange`` record (with ``date <= posting_date``)
+    from each currency in ``currencies`` to ``target_currency``, along with its ``date``
+    and ``modified`` timestamp so the POS UI can show when the rate was last updated.
     """
     target_currency = (target_currency or "").strip()
     if not target_currency:
@@ -202,29 +202,35 @@ def get_daily_rates_map(
     }
     foreign_currencies = sorted(unique_currencies - {target_currency})
 
-    rates: dict[str, float | None] = {target_currency: 1.0}
+    result: dict[str, dict] = {
+        target_currency: {
+            "rate": 1.0,
+            "date": target_date.isoformat(),
+            "modified": None,
+        }
+    }
     if not foreign_currencies:
-        return rates
+        return result
 
     all_involved = [*foreign_currencies, target_currency]
     exchange_rows = frappe.get_all(
         "Currency Exchange",
         filters={
-            "date": target_date,
+            "date": ["<=", target_date],
             "from_currency": ["in", all_involved],
             "to_currency": ["in", all_involved],
         },
         fields=[
             "name",
+            "date",
+            "modified",
             "from_currency",
             "to_currency",
             "exchange_rate",
             "for_selling",
             "for_buying",
         ],
-        # Prefer records dedicated to one side (e.g. for_selling=1, for_buying=0) over both-side records,
-        # then newest record name, matching ERPNext's same-day tie-breaking.
-        order_by="modified desc, name desc",
+        order_by="date desc, modified desc, name desc",
     )
 
     direct_candidates: dict[str, list[dict]] = {}
@@ -247,29 +253,58 @@ def get_daily_rates_map(
             reverse_candidates.setdefault(row.to_currency, []).append(row)
 
     for curr in foreign_currencies:
+        best_direct = None
         if curr in direct_candidates:
-            # Selling-only record (for_buying=0) takes precedence over a generic (for_buying=1) record
-            best = sorted(direct_candidates[curr], key=lambda r: cint(r.for_buying))[0]
-            rates[curr] = flt(best.exchange_rate)
-        elif curr in reverse_candidates:
-            best_rev = sorted(
-                reverse_candidates[curr], key=lambda r: cint(r.for_selling)
+            # Prefer newest date, then selling-only (for_buying=0) over both-side, then already ordered modified desc
+            best_direct = sorted(
+                direct_candidates[curr],
+                key=lambda r: (r.date, -cint(r.for_buying)),
+                reverse=True,
             )[0]
-            rev_rate = flt(best_rev.exchange_rate)
-            rates[curr] = flt(1.0 / rev_rate, 9) if rev_rate > 0 else None
-        else:
-            rates[curr] = None
 
-    return rates
+        best_reverse = None
+        if curr in reverse_candidates:
+            best_reverse = sorted(
+                reverse_candidates[curr],
+                key=lambda r: (r.date, -cint(r.for_selling)),
+                reverse=True,
+            )[0]
+
+        if best_direct and (not best_reverse or best_direct.date >= best_reverse.date):
+            result[curr] = {
+                "rate": flt(best_direct.exchange_rate),
+                "date": str(best_direct.date) if best_direct.date else None,
+                "modified": str(best_direct.modified) if best_direct.modified else None,
+            }
+        elif best_reverse:
+            rev_rate = flt(best_reverse.exchange_rate)
+            result[curr] = {
+                "rate": flt(1.0 / rev_rate, 9) if rev_rate > 0 else None,
+                "date": str(best_reverse.date) if best_reverse.date else None,
+                "modified": str(best_reverse.modified) if best_reverse.modified else None,
+            }
+        else:
+            result[curr] = {"rate": None, "date": None, "modified": None}
+
+    return result
+
+
+def get_daily_rates_map(
+    target_currency: str, currencies: list[str], posting_date=None
+) -> dict[str, float | None]:
+    """Return latest exchange rates (``date <= posting_date``) mapped by currency code."""
+    info_map = get_latest_rates_info_map(
+        target_currency, currencies, posting_date=posting_date
+    )
+    return {curr: info.get("rate") for curr, info in info_map.items()}
 
 
 def get_daily_pos_exchange_rate(
     from_currency: str, to_currency: str, posting_date=None
 ) -> float | None:
-    """Return today's (or ``posting_date``'s) exact exchange rate from ``from_currency`` to ``to_currency``.
-
-    Returns ``1.0`` when both currencies match, or ``None`` when no valid ``Currency Exchange`` record
-    exists for that exact date.
+    """Return the latest ``Currency Exchange`` rate (``date <= posting_date``) from
+    ``from_currency`` to ``to_currency``. Returns ``1.0`` when both currencies match,
+    or ``None`` when no record exists.
     """
     from_currency = (from_currency or "").strip()
     to_currency = (to_currency or "").strip()
@@ -340,7 +375,7 @@ def get_pos_currencies_with_rates(
         base_currency,
         *[name for name in sorted(by_name.keys()) if name != base_currency],
     ]
-    rates_map = get_daily_rates_map(
+    rates_info_map = get_latest_rates_info_map(
         base_currency, ordered_names, posting_date=target_date
     )
 
@@ -350,7 +385,8 @@ def get_pos_currencies_with_rates(
             name=name, currency_name=name, symbol=name
         )
         is_base = name == base_currency
-        rate = 1.0 if is_base else rates_map.get(name)
+        info = rates_info_map.get(name) or {}
+        rate = 1.0 if is_base else info.get("rate")
         has_rate = True if is_base else bool(rate and flt(rate) > 0)
         currencies_payload.append(
             {
@@ -361,6 +397,8 @@ def get_pos_currencies_with_rates(
                 "number_format": c.get("number_format") or "",
                 "exchange_rate": flt(rate) if has_rate else None,
                 "has_today_rate": has_rate,
+                "rate_date": target_date.isoformat() if is_base else info.get("date"),
+                "rate_modified": None if is_base else info.get("modified"),
                 "is_base_currency": is_base,
             }
         )

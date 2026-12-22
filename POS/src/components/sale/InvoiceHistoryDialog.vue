@@ -119,7 +119,17 @@
 							<!-- Amount & Actions (End Side) -->
 							<div class="flex-shrink-0 flex flex-col items-end">
 								<p class="text-sm font-bold text-gray-900 text-end">
-									{{ formatCurrency(invoice.grand_total) }}
+									{{ formatCurrency(invoice.grand_total, invoice.currency) }}
+								</p>
+								<p
+									v-if="
+										invoice.currency &&
+										invoice.currency !== props.currency &&
+										invoice.base_grand_total
+									"
+									class="text-[11px] text-gray-500 text-end"
+								>
+									({{ formatCurrency(invoice.base_grand_total, props.currency) }})
 								</p>
 								<div class="flex items-center gap-1 mt-2">
 									<Button
@@ -227,6 +237,7 @@
 <script setup>
 import { useFormatters } from "@/composables/useFormatters";
 import { useToast } from "@/composables/useToast";
+import { usePOSSettingsStore } from "@/stores/posSettings";
 import {
 	DEFAULT_CURRENCY,
 	DEFAULT_LOCALE,
@@ -239,6 +250,7 @@ import ReturnInvoiceDialog from "./ReturnInvoiceDialog.vue";
 
 const { showError } = useToast();
 const { formatDate, formatTime } = useFormatters();
+const posSettingsStore = usePOSSettingsStore();
 
 const props = defineProps({
 	modelValue: Boolean,
@@ -250,8 +262,8 @@ const props = defineProps({
 	},
 });
 
-function formatCurrency(amount) {
-	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+function formatCurrency(amount, currencyCode = props.currency) {
+	return formatCurrencyUtil(Number.parseFloat(amount || 0), currencyCode || props.currency);
 }
 
 const emit = defineEmits([
@@ -396,15 +408,22 @@ function printInvoice(invoice) {
 
 function canCreateReturn(invoice) {
 	// Can create return if:
+	// 0. Returns are enabled in POS Settings
 	// 1. Invoice is submitted (docstatus === 1)
 	// 2. Not already a return invoice
 	// 3. Status is not "Credit Note Issued" (already has a return)
 	return (
-		invoice.docstatus === 1 && !invoice.is_return && invoice.status !== "Credit Note Issued"
+		posSettingsStore.allowReturn &&
+		invoice.docstatus === 1 &&
+		!invoice.is_return &&
+		invoice.status !== "Credit Note Issued"
 	);
 }
 
 function openReturnModal(invoice) {
+	if (!posSettingsStore.allowReturn) {
+		return;
+	}
 	selectedInvoiceForReturn.value = invoice;
 	showReturnDialog.value = true;
 }
@@ -435,12 +454,21 @@ function formatPaymentModes(invoice) {
 	}
 
 	return validPayments
-		.map(
-			(payment) =>
-				`${__(payment.mode_of_payment)} ${formatCurrency(
-					Number.parseFloat(payment.amount || 0)
-				)}`
-		)
+		.map((payment) => {
+			const payCurr =
+				payment.account_currency || invoice.currency || props.currency;
+			const hasFxAmt =
+				payment.custom_amount_in_payment_currency !== undefined &&
+				payment.custom_amount_in_payment_currency !== null &&
+				payCurr !== (invoice.currency || props.currency);
+			const amt = hasFxAmt
+				? payment.custom_amount_in_payment_currency
+				: payment.amount || 0;
+			return `${__(payment.mode_of_payment)} ${formatCurrency(
+				Number.parseFloat(amt),
+				payCurr
+			)}`;
+		})
 		.join(", ");
 }
 </script>

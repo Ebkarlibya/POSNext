@@ -906,6 +906,7 @@
 
 					<!-- Return Invoice -->
 					<button
+						v-if="allowReturn"
 						type="button"
 						@click="$emit('show-return')"
 						class="flex flex-col items-center justify-center p-3 sm:p-4 bg-white border border-gray-200 rounded-lg hover:border-red-300 hover:bg-red-50 active:bg-red-100 transition-colors shadow-sm hover:shadow touch-manipulation group"
@@ -1800,6 +1801,10 @@ const props = defineProps({
 		default: () => [],
 	},
 	allowPosExpense: {
+		type: Boolean,
+		default: false,
+	},
+	allowReturn: {
 		type: Boolean,
 		default: false,
 	},

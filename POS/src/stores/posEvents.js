@@ -272,6 +272,7 @@ export const usePOSEventsStore = defineStore("posEvents", () => {
 			"allow_return",
 			"allow_write_off_change",
 			"allow_partial_payment",
+			"change_account_source",
 			"silent_print",
 			"cart_lifo",
 		];

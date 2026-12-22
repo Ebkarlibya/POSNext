@@ -288,20 +288,25 @@ class TestMultiCurrencyPayments(FrappeTestCase):
         _clear_today_rates(self.foreign_currency, self.invoice_currency, self.today)
 
     def test_payment_methods_expose_inline_currency_and_strict_today_rate(self):
-        stale_date = add_days(self.today, -5)
-        _clear_today_rates(self.foreign_currency, self.invoice_currency, stale_date)
-        _create_exchange_rate(
-            self.foreign_currency, self.invoice_currency, 11.2, stale_date
+        # Clear any existing records for this currency pair
+        frappe.db.delete(
+            "Currency Exchange",
+            {
+                "from_currency": ["in", [self.foreign_currency, self.invoice_currency]],
+                "to_currency": ["in", [self.foreign_currency, self.invoice_currency]],
+            },
         )
 
+        # 1. With NO Currency Exchange record at all, payment must be blocked
         methods = get_payment_methods(self.profile.name)
         fx_method = next(m for m in methods if m["mode_of_payment"] == self.fx_mop)
         self.assertEqual(fx_method["account_currency"], self.foreign_currency)
         self.assertTrue(fx_method["is_foreign_currency"])
         self.assertFalse(fx_method["has_today_rate"])
         self.assertIsNone(fx_method["exchange_rate"])
+        self.assertIsNone(fx_method["rate_date"])
 
-        # Paying with fx_mop without today's rate must be blocked on the server
+        # Paying with fx_mop without any rate record must be blocked on the server
         cart = build_invoice(self.profile, self.items, lines=1)
         cart["payments"] = [
             {
@@ -314,7 +319,21 @@ class TestMultiCurrencyPayments(FrappeTestCase):
         with self.assertRaises(frappe.ValidationError):
             update_invoice(cart)
 
-        # Now register today's rate and confirm get_payment_methods returns it
+        # 2. Add an earlier record (5 days ago): get_payment_methods MUST use it and expose its rate_date
+        stale_date = add_days(self.today, -5)
+        _create_exchange_rate(
+            self.foreign_currency, self.invoice_currency, 11.2, stale_date
+        )
+        methods_latest = get_payment_methods(self.profile.name)
+        fx_latest = next(
+            m for m in methods_latest if m["mode_of_payment"] == self.fx_mop
+        )
+        self.assertTrue(fx_latest["has_today_rate"])
+        self.assertAlmostEqual(flt(fx_latest["exchange_rate"]), 11.2, places=4)
+        self.assertEqual(fx_latest["rate_date"], str(stale_date))
+        self.assertIsNotNone(fx_latest["rate_modified"])
+
+        # 3. Add a newer record for today: it MUST override the older one and update rate_date
         _create_exchange_rate(
             self.foreign_currency, self.invoice_currency, 11.5, self.today
         )
@@ -322,6 +341,7 @@ class TestMultiCurrencyPayments(FrappeTestCase):
         fx_today = next(m for m in methods_today if m["mode_of_payment"] == self.fx_mop)
         self.assertTrue(fx_today["has_today_rate"])
         self.assertAlmostEqual(flt(fx_today["exchange_rate"]), 11.5, places=4)
+        self.assertEqual(fx_today["rate_date"], str(self.today))
 
     def test_mixed_local_and_foreign_modes_with_change_and_gl_entries(self):
         _create_exchange_rate(

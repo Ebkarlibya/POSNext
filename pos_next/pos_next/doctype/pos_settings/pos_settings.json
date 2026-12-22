@@ -28,6 +28,7 @@
   "allow_customer_credit_payment",
   "allow_return",
   "allow_partial_payment",
+  "change_account_source",
   "use_exact_amount",
   "enable_sales_persons",
   "section_break_display",
@@ -232,6 +233,14 @@
    "fieldname": "allow_partial_payment",
    "fieldtype": "Check",
    "label": "Allow Partial Payment"
+  },
+  {
+   "default": "Default",
+   "description": "Choose whether change amount is returned from the default change account (POS Profile / Company) or from the account linked to the Mode of Payment.",
+   "fieldname": "change_account_source",
+   "fieldtype": "Select",
+   "label": "Change Return Account",
+   "options": "Default\nMode of Payment"
   },
   {
    "default": "0",

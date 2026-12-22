@@ -373,13 +373,40 @@
 												<td
 													class="px-3 py-2 text-end whitespace-nowrap font-medium text-pos-ink tabular-nums"
 												>
-													{{ formatCurrency(invoice.grand_total) }}
+													<div>
+														{{
+															formatCurrency(
+																invoice.grand_total,
+																invoice.currency
+															)
+														}}
+													</div>
+													<div
+														v-if="
+															invoice.currency &&
+															invoice.currency !== props.currency &&
+															invoice.base_grand_total
+														"
+														class="text-[11px] font-normal text-gray-500"
+													>
+														({{
+															formatCurrency(
+																invoice.base_grand_total,
+																props.currency
+															)
+														}})
+													</div>
 												</td>
 												<td
 													class="px-3 py-2 text-end whitespace-nowrap tabular-nums"
 												>
 													<div class="font-medium text-pos-saving">
-														{{ formatCurrency(invoice.paid_amount) }}
+														{{
+															formatCurrency(
+																invoice.paid_amount,
+																invoice.currency
+															)
+														}}
 													</div>
 													<!-- Payment history, one line per payment -->
 													<div
@@ -393,14 +420,23 @@
 														"
 													>
 														{{ payment.mode_of_payment || __("N/A") }}
-														{{ formatCurrency(payment.amount) }}
+														{{
+															formatCurrency(
+																payment.amount,
+																payment.account_currency ||
+																	invoice.currency
+															)
+														}}
 													</div>
 												</td>
 												<td
 													class="px-3 py-2 text-end whitespace-nowrap font-semibold text-pos-caution tabular-nums"
 												>
 													{{
-														formatCurrency(invoice.outstanding_amount)
+														formatCurrency(
+															invoice.outstanding_amount,
+															invoice.currency
+														)
 													}}
 												</td>
 												<td class="px-3 py-2 text-end whitespace-nowrap">
@@ -497,7 +533,12 @@
 														{{ __("Total") }}
 													</div>
 													<div class="text-lg font-bold text-indigo-600">
-														{{ formatCurrency(invoice.grand_total) }}
+														{{
+															formatCurrency(
+																invoice.grand_total,
+																invoice.currency
+															)
+														}}
 													</div>
 												</div>
 											</div>
@@ -843,7 +884,8 @@
 												<p class="text-sm font-bold text-red-600">
 													-{{
 														formatCurrency(
-															Math.abs(invoice.grand_total)
+															Math.abs(invoice.grand_total),
+															invoice.currency
 														)
 													}}
 												</p>
@@ -1324,8 +1366,8 @@ async function handlePaymentCompleted(paymentData) {
 	}
 }
 
-function formatCurrency(amount) {
-	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+function formatCurrency(amount, currencyCode = props.currency) {
+	return formatCurrencyUtil(Number.parseFloat(amount || 0), currencyCode || props.currency);
 }
 
 function formatPaymentModes(invoice) {
@@ -1341,7 +1383,12 @@ function formatPaymentModes(invoice) {
 	}
 
 	return validPayments
-		.map((payment) => `${__(payment.mode_of_payment)} ${formatCurrency(payment.amount || 0)}`)
+		.map((payment) =>
+			`${__(payment.mode_of_payment)} ${formatCurrency(
+				payment.amount || 0,
+				payment.account_currency || invoice.currency
+			)}`
+		)
 		.join(", ");
 }
 

@@ -27,6 +27,7 @@ POS_SETTINGS_FIELDS = [
 	"allow_customer_credit_payment",
 	"allow_return",
 	"allow_partial_payment",
+	"change_account_source",
 	"use_exact_amount",
 	"decimal_precision",
 	"allow_negative_stock",
@@ -66,6 +67,7 @@ DEFAULT_POS_SETTINGS = {
 	"allow_return": 0,
 	"allow_write_off_change": 0,  # Derived from POS Profile
 	"allow_partial_payment": 0,
+	"change_account_source": "Default",
 	"use_exact_amount": 0,
 	"decimal_precision": "2",
 	"allow_negative_stock": 0,

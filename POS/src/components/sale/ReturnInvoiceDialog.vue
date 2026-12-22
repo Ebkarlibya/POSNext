@@ -151,7 +151,27 @@
 										</div>
 										<div class="text-end ms-2">
 											<p class="text-sm font-medium text-gray-900">
-												{{ formatCurrency(suggestion.grand_total) }}
+												{{
+													formatCurrency(
+														suggestion.grand_total,
+														suggestion.currency
+													)
+												}}
+											</p>
+											<p
+												v-if="
+													suggestion.currency &&
+													suggestion.currency !== props.currency &&
+													suggestion.base_grand_total
+												"
+												class="text-[11px] text-gray-500"
+											>
+												({{
+													formatCurrency(
+														suggestion.base_grand_total,
+														props.currency
+													)
+												}})
 											</p>
 											<p class="text-xs text-gray-400">
 												{{ formatDate(suggestion.posting_date) }}
@@ -247,7 +267,22 @@
 								<!-- Amount (End Side) -->
 								<div class="text-end flex-shrink-0">
 									<p class="text-sm font-bold text-gray-900">
-										{{ formatCurrency(invoice.grand_total) }}
+										{{ formatCurrency(invoice.grand_total, invoice.currency) }}
+									</p>
+									<p
+										v-if="
+											invoice.currency &&
+											invoice.currency !== props.currency &&
+											invoice.base_grand_total
+										"
+										class="text-[11px] text-gray-500"
+									>
+										({{
+											formatCurrency(
+												invoice.base_grand_total,
+												props.currency
+											)
+										}})
 									</p>
 								</div>
 							</div>
@@ -1472,6 +1507,19 @@ const createReturnResource = createResource({
 			update_outstanding_for_self: 0,
 			is_pos: 1,
 			update_stock: 1,
+			...(baseDoc.currency || originalInvoice.value?.currency
+				? {
+						currency: baseDoc.currency || originalInvoice.value?.currency,
+						conversion_rate:
+							baseDoc.conversion_rate || originalInvoice.value?.conversion_rate || 1,
+				  }
+				: {}),
+			...(baseDoc.price_list_currency
+				? {
+						price_list_currency: baseDoc.price_list_currency,
+						plc_conversion_rate: baseDoc.plc_conversion_rate || 1,
+				  }
+				: {}),
 			// Include sales_team from the prepared document.
 			// This ensures sales commission is reversed for the returned items.
 			sales_team:
@@ -2172,8 +2220,18 @@ function formatDate(dateStr) {
 	return dateFormatter.format(new Date(dateStr));
 }
 
-function formatCurrency(amount) {
-	return formatCurrencyUtil(Number.parseFloat(amount || 0), props.currency);
+const activeCurrency = computed(
+	() =>
+		originalInvoice.value?.currency ||
+		preparedReturnDoc.value?.currency ||
+		props.currency
+);
+
+function formatCurrency(amount, currencyCode = activeCurrency.value) {
+	return formatCurrencyUtil(
+		Number.parseFloat(amount || 0),
+		currencyCode || activeCurrency.value
+	);
 }
 
 // Autocomplete handler functions

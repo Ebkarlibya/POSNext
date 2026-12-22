@@ -29,6 +29,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		allow_return: 0,
 		allow_write_off_change: 0,
 		allow_partial_payment: 0,
+		change_account_source: "Default",
 		use_exact_amount: 0,
 		// Display Settings
 		default_card_view: 0,
@@ -113,6 +114,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	const allowReturn = computed(() => Boolean(settings.value.allow_return));
 	const allowWriteOffChange = computed(() => Boolean(settings.value.allow_write_off_change));
 	const allowPartialPayment = computed(() => Boolean(settings.value.allow_partial_payment));
+	const changeAccountSource = computed(() => settings.value.change_account_source || "Default");
 	const useExactAmount = computed(() => Boolean(settings.value.use_exact_amount));
 
 	// Computed - Display Settings
@@ -266,6 +268,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 			allow_return: 0,
 			allow_write_off_change: 0,
 			allow_partial_payment: 0,
+			change_account_source: "Default",
 			use_exact_amount: 0,
 			default_card_view: 0,
 			display_item_code: 1,
@@ -384,6 +387,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		allowReturn,
 		allowWriteOffChange,
 		allowPartialPayment,
+		changeAccountSource,
 		useExactAmount,
 
 		// Computed - Display Settings

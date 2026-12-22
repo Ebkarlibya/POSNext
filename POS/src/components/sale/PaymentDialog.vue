@@ -1504,24 +1504,30 @@
 							{{ __("No payment methods available") }}
 						</div>
 
-						<!-- Read-Only Daily Exchange Rate Banner (derived strictly from Mode of Payment) -->
+						<!-- Read-Only Exchange Rate Banner (latest Currency Exchange for Mode of Payment) -->
 						<div v-if="isForeignCurrencySelected" class="mt-1.5">
 							<div
 								v-if="hasValidTodayRate"
-								class="px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-between flex-wrap gap-2 text-xs"
+								class="px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 flex items-center justify-between flex-wrap gap-x-3 gap-y-1 text-xs"
 							>
-								<div class="flex items-center gap-1.5 text-indigo-800">
+								<div class="flex items-center gap-1.5 text-indigo-800 flex-wrap">
 									<FeatherIcon
 										name="refresh-cw"
 										class="w-3.5 h-3.5 text-indigo-600 flex-shrink-0"
 									/>
 									<span class="text-indigo-600 font-medium"
-										>{{ __("Today's Rate") }}:</span
+										>{{ __("Exchange Rate") }}:</span
 									>
 									<span dir="ltr" class="font-bold text-indigo-900">
 										1 {{ activePaymentCurrency }} =
 										{{ formatExchangeRate(currentExchangeRate) }}
 										{{ props.currency }}
+									</span>
+									<span
+										v-if="currentRateLastUpdated"
+										class="text-[11px] text-indigo-600/90 bg-indigo-100/70 px-1.5 py-0.5 rounded"
+									>
+										{{ __("Last updated: {0}", [currentRateLastUpdated]) }}
 									</span>
 								</div>
 								<div
@@ -1554,7 +1560,7 @@
 								<span>
 									{{
 										__(
-											"No exchange rate registered today for {0} to {1}. Payment in this currency is not allowed.",
+											"No exchange rate found for {0} to {1}. Payment in this currency is not allowed.",
 											[activePaymentCurrency, props.currency]
 										)
 									}}
@@ -2456,6 +2462,8 @@ import { usePOSSettingsStore } from "@/stores/posSettings";
 import {
 	DEFAULT_CURRENCY,
 	formatCurrency as formatCurrencyUtil,
+	formatDate as formatDateUtil,
+	formatDateTime as formatDateTimeUtil,
 	getCurrencySymbol,
 	getPrecision,
 	roundCurrency,
@@ -2724,29 +2732,23 @@ function getLocalIsoDate() {
 	return `${yyyy}-${mm}-${dd}`;
 }
 
-function applyPosCurrenciesPayload(payload, { isOfflineCache = false } = {}) {
+function applyPosCurrenciesPayload(payload) {
 	const rawList = Array.isArray(payload?.currencies) ? payload.currencies : [];
 	if (rawList.length === 0) {
 		posCurrencies.value = [];
 		return;
 	}
 
-	const localDay = getLocalIsoDate();
-	const isSameDayCache =
-		!isOfflineCache ||
-		payload?.date === localDay ||
-		payload?.cached_local_day === localDay;
-
 	posCurrencies.value = rawList.map((c) => {
 		const isBase = c.name === props.currency || Boolean(c.is_base_currency);
-		const hasRate = isBase
-			? true
-			: Boolean(isSameDayCache && c.has_today_rate && Number(c.exchange_rate) > 0);
+		const hasRate = isBase ? true : Boolean(c.has_today_rate && Number(c.exchange_rate) > 0);
 		return {
 			...c,
 			is_base_currency: isBase,
 			has_today_rate: hasRate,
 			exchange_rate: isBase ? 1 : hasRate ? Number(c.exchange_rate) : null,
+			rate_date: c.rate_date || null,
+			rate_modified: c.rate_modified || null,
 		};
 	});
 }
@@ -3231,16 +3233,26 @@ function getMethodCurrency(method) {
 function getMethodExchangeRateInfo(method) {
 	const code = getMethodCurrency(method);
 	if (!code || code === props.currency) {
-		return { currency: props.currency, rate: 1, hasTodayRate: true };
+		return {
+			currency: props.currency,
+			rate: 1,
+			hasTodayRate: true,
+			rateDate: null,
+			rateModified: null,
+		};
 	}
 
-	const localDay = getLocalIsoDate();
-	// Prefer the daily rate attached directly to the payment method from get_payment_methods
+	// Prefer the latest exchange rate attached directly to the payment method from get_payment_methods
 	if (method?.has_today_rate !== undefined) {
-		const isSameDay = !props.isOffline || !method.rate_date || method.rate_date === localDay;
-		const rate = isSameDay && method.has_today_rate ? Number(method.exchange_rate) || 0 : 0;
+		const rate = method.has_today_rate ? Number(method.exchange_rate) || 0 : 0;
 		if (rate > 0) {
-			return { currency: code, rate, hasTodayRate: true };
+			return {
+				currency: code,
+				rate,
+				hasTodayRate: true,
+				rateDate: method.rate_date || null,
+				rateModified: method.rate_modified || null,
+			};
 		}
 		// Fallback to posCurrencies list if method was cached before rate was added
 	}
@@ -3251,6 +3263,8 @@ function getMethodExchangeRateInfo(method) {
 		currency: code,
 		rate: fallbackRate,
 		hasTodayRate: fallbackRate > 0,
+		rateDate: fallback?.rate_date || null,
+		rateModified: fallback?.rate_modified || null,
 	};
 }
 
@@ -3274,6 +3288,15 @@ const activeRateInfo = computed(() => getMethodExchangeRateInfo(lastSelectedMeth
 const currentExchangeRate = computed(() => {
 	if (!isForeignCurrencySelected.value) return 1;
 	return activeRateInfo.value.rate || 0;
+});
+
+const currentRateLastUpdated = computed(() => {
+	if (!isForeignCurrencySelected.value) return "";
+	const modified = activeRateInfo.value.rateModified;
+	const rateDate = activeRateInfo.value.rateDate;
+	if (modified) return formatDateTimeUtil(modified);
+	if (rateDate) return formatDateUtil(rateDate);
+	return "";
 });
 
 const hasValidTodayRate = computed(() => {

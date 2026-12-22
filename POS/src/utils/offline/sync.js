@@ -284,15 +284,32 @@ const stringifyPricingRules = (value) => {
  * Items should already be formatted by formatItemsForSubmission() when saved.
  * This provides a safety net for legacy data.
  */
-const normalizeInvoiceForSync = (invoiceData, offlineId) => ({
-	...invoiceData,
-	offline_id: offlineId || invoiceData.offline_id,
-	items: invoiceData.items?.map((item) => ({
+const normalizeInvoiceForSync = (invoiceData, offlineId) => {
+	const items = invoiceData.items?.map((item) => ({
 		...item,
 		qty: item.qty || item.quantity || 1,
 		pricing_rules: stringifyPricingRules(item.pricing_rules),
-	})),
-});
+	}));
+
+	// Backfill header discount_amount for legacy offline invoices queued before
+	// POSSale.vue started persisting discount_amount separately from total_discount.
+	let discountAmount = invoiceData.discount_amount;
+	if (discountAmount === undefined && Number(invoiceData.total_discount) > 0) {
+		const itemDiscounts = (items || []).reduce(
+			(sum, item) => sum + (Number(item.discount_amount) || 0),
+			0
+		);
+		const derived = Number(invoiceData.total_discount) - itemDiscounts;
+		discountAmount = derived > 0 ? Number(derived.toFixed(6)) : 0;
+	}
+
+	return {
+		...invoiceData,
+		offline_id: offlineId || invoiceData.offline_id,
+		discount_amount: discountAmount || 0,
+		items,
+	};
+};
 
 /**
  * Sync a single invoice to the server with retry for in-progress errors

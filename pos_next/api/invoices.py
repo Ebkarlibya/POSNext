@@ -518,6 +518,25 @@ def _validate_receivable_account(account, company, pos_profile):
         frappe.throw(_("Credit sales are not enabled for this POS Profile."))
 
 
+def _is_return_allowed(pos_profile):
+    """Return True if product returns are enabled in POS Settings for the profile."""
+    if not pos_profile:
+        return True
+    return bool(
+        cint(
+            frappe.db.get_value(
+                DOCTYPE_POS_SETTINGS, {"pos_profile": pos_profile}, "allow_return"
+            )
+        )
+    )
+
+
+def _validate_return_allowed(pos_profile):
+    """Raise ValidationError when returns are disabled in POS Settings."""
+    if pos_profile and not _is_return_allowed(pos_profile):
+        frappe.throw(_("Returns are not enabled for this POS Profile."))
+
+
 def _ensure_invoice_customer(invoice_doc, pos_profile=None):
     """Ensure POS Sales Invoice has a customer for Receivable GL entries (debit_to).
 
@@ -1802,6 +1821,9 @@ def submit_invoice(invoice: str | dict | None = None, data: str | dict | None = 
         if doctype == "Sales Invoice":
             invoice_doc.update_stock = 1
 
+        if invoice_doc.get("is_return") and not offline_id:
+            _validate_return_allowed(pos_profile or invoice_doc.get("pos_profile"))
+
         # For return invoices, set update_outstanding_for_self = 0
         # This ensures the GL entry's against_voucher points to the original invoice,
         # which properly reduces the original invoice's outstanding amount and
@@ -2169,9 +2191,14 @@ def get_invoices(
             "customer_name",
             "posting_date",
             "posting_time",
+            "currency",
+            "conversion_rate",
             "grand_total",
+            "base_grand_total",
             "paid_amount",
+            "base_paid_amount",
             "outstanding_amount",
+            "base_outstanding_amount",
             "status",
             "docstatus",
             "is_return",
@@ -2271,9 +2298,11 @@ def get_returnable_invoices(limit=50, pos_profile=None):
     """
     from frappe.utils import add_days, today
 
-    # Check return validity days from POS Settings
+    # Check POS Settings for returns enabled and validity days
     return_validity_days = 0
     if pos_profile:
+        if not _is_return_allowed(pos_profile):
+            return []
         return_validity_days = cint(
             frappe.db.get_value(
                 "POS Settings", {"pos_profile": pos_profile}, "return_validity_days"
@@ -2295,7 +2324,10 @@ def get_returnable_invoices(limit=50, pos_profile=None):
             si.customer_name,
             si.contact_mobile,
             si.posting_date,
+            si.currency,
+            si.conversion_rate,
             si.grand_total,
+            si.base_grand_total,
             si.status,
         )
         .where((si.docstatus == 1) & (si.is_return == 0) & (si.is_pos == 1))
@@ -2348,7 +2380,10 @@ def search_invoice_by_number(search_term, pos_profile=None):
             si.customer_name,
             si.contact_mobile,
             si.posting_date,
+            si.currency,
+            si.conversion_rate,
             si.grand_total,
+            si.base_grand_total,
             si.status,
         )
         .where(
@@ -2629,7 +2664,10 @@ def prepare_return_invoice(invoice_name, pos_opening_shift=None):
             si.pos_profile,
             si.posting_date,
             si.is_pos,
+            si.currency,
+            si.conversion_rate,
             si.grand_total,
+            si.base_grand_total,
             si.paid_amount,
             si.outstanding_amount,
             si.customer,
@@ -2652,6 +2690,16 @@ def prepare_return_invoice(invoice_name, pos_opening_shift=None):
     # Check if it's already a return
     if invoice_info.is_return:
         frappe.throw(_("Cannot create return against a return invoice"))
+
+    # Check if returns are enabled in POS Settings for the active shift/profile
+    effective_pos_profile = invoice_info.pos_profile
+    if pos_opening_shift:
+        shift_profile = frappe.db.get_value(
+            "POS Opening Shift", pos_opening_shift, "pos_profile"
+        )
+        if shift_profile:
+            effective_pos_profile = shift_profile
+    _validate_return_allowed(effective_pos_profile)
 
     # Check return validity period from POS Settings
     if invoice_info.pos_profile:
@@ -2754,7 +2802,10 @@ def prepare_return_invoice(invoice_name, pos_opening_shift=None):
     # Include original invoice data for reference (payments, amounts, etc.)
     return_dict["_original_invoice"] = {
         "name": invoice_name,
+        "currency": invoice_info.currency,
+        "conversion_rate": invoice_info.conversion_rate,
         "grand_total": invoice_info.grand_total,
+        "base_grand_total": invoice_info.base_grand_total,
         "paid_amount": invoice_info.paid_amount,
         "outstanding_amount": invoice_info.outstanding_amount,
         "customer": invoice_info.customer,

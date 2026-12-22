@@ -175,7 +175,7 @@
 						<span>{{ __("POS Expense") }}</span>
 					</button>
 					<button
-						v-if="canAccessShiftActions"
+						v-if="canAccessShiftActions && posSettingsStore.allowReturn"
 						@click="openReturnDialog"
 						class="w-full text-start px-4 py-2.5 text-sm text-gray-700 hover:bg-red-50 flex items-center gap-3 transition-colors"
 					>
@@ -452,6 +452,7 @@
 								@show-drafts="openDraftDialog"
 								@show-history="openHistoryDialog"
 								@show-return="openReturnDialog"
+								:allow-return="posSettingsStore.allowReturn"
 								@show-expense="openExpenseDialog"
 								:allow-pos-expense="canRecordPosExpense"
 								@close-shift="handleCloseShift"
@@ -1494,6 +1495,7 @@ onMounted(async () => {
 			allow_return: __("Returns"),
 			allow_write_off_change: __("Write Off Change"),
 			allow_partial_payment: __("Partial Payment"),
+			change_account_source: __("Change Return Account"),
 			silent_print: __("Silent Print"),
 		};
 
@@ -2239,6 +2241,8 @@ async function processPayment(paymentData) {
 				grand_total: cartStore.grandTotal,
 				total_tax: cartStore.totalTax,
 				total_discount: cartStore.totalDiscount,
+				discount_amount: cartStore.additionalDiscount || 0,
+				coupon_code: cartStore.couponCode || null,
 				write_off_amount: paymentData.write_off_amount || 0,
 				change_amount: paymentData.change_amount || 0,
 				is_credit_sale: paymentData.is_credit_sale ? 1 : 0,
@@ -2289,6 +2293,8 @@ async function processPayment(paymentData) {
 				})),
 				grand_total: grandTotal,
 				total_taxes_and_charges: cartStore.totalTax,
+				discount_amount: cartStore.additionalDiscount || 0,
+				coupon_code: cartStore.couponCode || null,
 				payments: invoiceData.payments,
 				paid_amount: paidAmount,
 				change_amount: paymentData.change_amount || 0,
@@ -2597,7 +2603,7 @@ function openHistoryDialog() {
 }
 
 function openReturnDialog() {
-	if (!canAccessShiftActions.value) {
+	if (!canAccessShiftActions.value || !posSettingsStore.allowReturn) {
 		return;
 	}
 

@@ -716,6 +716,31 @@
 													__('Enable partial payment for invoices')
 												"
 											/>
+											<div class="pt-1">
+												<label
+													class="block text-xs font-medium text-gray-700 mb-1"
+												>
+													{{ __("Change Return Account") }}
+												</label>
+												<select
+													v-model="settings.change_account_source"
+													class="w-full px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+												>
+													<option value="Default">
+														{{ __("Default (POS Profile / Company)") }}
+													</option>
+													<option value="Mode of Payment">
+														{{ __("Mode of Payment Account") }}
+													</option>
+												</select>
+												<p class="mt-1 text-xs text-gray-500">
+													{{
+														__(
+															"Choose whether change amount is returned from the default change account or from the account linked to the Mode of Payment."
+														)
+													}}
+												</p>
+											</div>
 											<CheckboxField
 												v-model="settings.cart_lifo"
 												:label="__('LIFO Cart Order (Newest on Top)')"
@@ -1213,6 +1238,7 @@ const settings = ref({
 	allow_return: 0,
 	allow_write_off_change: 0,
 	allow_partial_payment: 0,
+	change_account_source: "Default",
 	silent_print: 0,
 	print_multiple_sales_persons: 0,
 	allow_negative_stock: 0,
